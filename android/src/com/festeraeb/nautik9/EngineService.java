@@ -31,6 +31,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class EngineService extends Service {
     private static final String CHANNEL = "engines";
+    /** New-mail notifications (the Mail tab's "Notify me of new mail"); the user can silence it in system settings. */
+    private static final String MAIL_CHANNEL = "mail";
+    private static final int MAIL_NOTE_BASE = 4000;
+    private int mailNotes = 0;
     private static final long POLL_MS = 5_000;
     /** Action ids already handed to the installer by this process (not started twice). */
     private static final Set<String> handed = ConcurrentHashMap.newKeySet();
@@ -95,9 +99,45 @@ public class EngineService extends Service {
                 }
                 WirelessDebug.tick(this);
                 pollOnce();
+                try {
+                    pollMail();
+                } catch (Exception ignored) {
+                    // No mail module answer this round: the notices stay queued on the server.
+                }
             } catch (Exception ignored) {
                 // Server not up yet, or a malformed answer: try again next round.
             }
+        }
+    }
+
+    /**
+     * New-mail notices the server collected (GET /api/mail/notices, which also clears them): one
+     * phone notification per message, sender as the title and subject as the text. Tapping it opens
+     * the app. Nothing is fetched from the mail server here; the server's own checker does that.
+     */
+    private void pollMail() throws Exception {
+        String body = Engines.get(this).adminGet("/api/mail/notices");
+        if (body == null) return;
+        org.json.JSONArray notices = new org.json.JSONObject(body).optJSONArray("notices");
+        if (notices == null || notices.length() == 0) return;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(MAIL_CHANNEL, "New mail", NotificationManager.IMPORTANCE_DEFAULT));
+        PendingIntent open = PendingIntent.getActivity(this, 2, new Intent(this, MainActivity.class).putExtra("tab", "mail"), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        for (int k = 0; k < notices.length(); k++) {
+            org.json.JSONObject n = notices.getJSONObject(k);
+            String from = n.optString("from", "New mail");
+            int lt = from.indexOf(" <");
+            if (lt > 0) from = from.substring(0, lt);
+            Notification note = new Notification.Builder(this, MAIL_CHANNEL)
+                    .setContentTitle(from)
+                    .setContentText(n.optString("subject", "(no subject)"))
+                    .setSubText(n.optString("account", ""))
+                    .setStyle(new Notification.BigTextStyle().bigText(n.optString("subject", "") + "\n" + n.optString("preview", "")))
+                    .setSmallIcon(getApplicationInfo().icon)
+                    .setContentIntent(open)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(MAIL_NOTE_BASE + (mailNotes++ % 20), note);
         }
     }
 

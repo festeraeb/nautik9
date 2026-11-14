@@ -24,6 +24,7 @@ mod flow_api;
 mod auth;
 mod device_sms;
 mod notes_api;
+mod mail_api;
 mod static_assets;
 mod source_gate;
 mod tls;
@@ -434,6 +435,7 @@ fn build_router(state: AppState, token: String) -> axum::Router {
         .merge(debug_api::routes())
         .merge(tts::routes())
         .merge(nexus_api::routes())
+        .merge(mail_api::routes())
         .merge(nexus_admin::routes())
         .layer(axum::middleware::from_fn_with_state(
             std::sync::Arc::new(token),
@@ -609,6 +611,7 @@ async fn serve_mobile_web(
         println!("Bridges: {n}");
     }
     admin_api::clean_update_dir(&state.admin.update_dir);
+    mail_api::spawn_poller(opts.config_dir.clone());
     let state_remote_care = state.admin.remote_care().enabled;
     let app = build_router(state, token.clone()).layer(axum::Extension(webxdc_api::Runtime { config_dir: opts.config_dir.clone(), secret: token.clone() }));
 

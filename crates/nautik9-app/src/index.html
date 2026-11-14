@@ -982,6 +982,7 @@
             <button class="tab-btn" onclick="switchTab('lemonade', this)">💬 Chat</button>
             <button class="tab-btn" onclick="switchTab('auto', this)">&#9881; Automations</button>
             <button class="tab-btn" onclick="switchTab('buzz', this)">&#128276; Buzz</button>
+            <button class="tab-btn" id="tabMail" onclick="switchTab('mail', this)">&#9993; Mail<span id="mlBadge"></span></button>
             <button class="tab-btn" onclick="switchTab('board', this)">&#129309; Board</button>
             <button class="tab-btn" onclick="switchTab('godseye', this)">&#127757; God's Eye</button>
             <button class="tab-btn" onclick="switchTab('apps', this)">&#129513; Apps</button>
@@ -1346,6 +1347,49 @@
         <div class="card">
             <div class="card-header"><span class="card-title">&#128203; Tasks</span></div>
             <div id="bzTasks" style="font-size:0.85rem">Open this tab to load.</div>
+        </div>
+    </section>
+
+    <!-- Mail: mailboxes on the CESARops mail server, through this server (mail_api.rs) -->
+    <section id="pane-mail" class="section-pane">
+        <div class="card" id="mlSetup" style="display:none">
+            <div class="card-header"><span class="card-title">&#9993; Add a mailbox</span></div>
+            <div style="font-size:0.8rem;color:var(--text-sub);margin-bottom:8px">Your address on the CESARops mail server and its password. The password stays on this phone, in the app's private folder.</div>
+            <div class="n9-set-row"><input id="mlAddEmail" type="email" autocomplete="username" autocapitalize="none" placeholder="you@cesarops.com" style="flex:1"></div>
+            <div class="n9-set-row"><input id="mlAddPass" type="password" autocomplete="current-password" placeholder="Password" style="flex:1"></div>
+            <div class="n9-set-row"><button class="btn-primary" id="mlAddBtn" onclick="mlAddAccount()">Sign in</button><button class="btn-mini" onclick="mlShowSetup(false)">Cancel</button></div>
+            <div id="mlAddNote" style="font-size:0.78rem;color:var(--brass);margin-top:6px"></div>
+        </div>
+        <div class="card">
+            <div class="card-header"><span class="card-title">&#9993; Mail</span><button class="btn-primary" style="padding:4px 10px;font-size:0.75rem" onclick="mlRefresh()">Refresh</button></div>
+            <div class="n9-set-row">
+                <select id="mlAccount" onchange="mlPickAccount()" aria-label="Mailbox" style="flex:1"></select>
+                <select id="mlFolder" onchange="mlRefresh()" aria-label="Folder"></select>
+            </div>
+            <div class="n9-set-row">
+                <button class="btn-primary" onclick="mlCompose()">Write</button>
+                <button class="btn-mini" onclick="mlShowSetup(true)">Add mailbox</button>
+                <button class="btn-mini" id="mlRemoveBtn" onclick="mlRemoveAccount()">Remove this mailbox</button>
+                <label style="font-size:0.78rem;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mlNotify" onchange="mlSetNotify()"> Notify me of new mail</label>
+            </div>
+            <div id="mlStatus" style="font-size:0.78rem;color:var(--text-sub);margin:6px 0"></div>
+            <div id="mlList" style="font-size:0.85rem"></div>
+        </div>
+        <div class="card" id="mlReader" style="display:none">
+            <div class="card-header"><span class="card-title" id="mlReadSubject">Message</span><button class="btn-mini" onclick="mlCloseReader()">Close</button></div>
+            <div id="mlReadMeta" style="font-size:0.78rem;color:var(--text-sub);margin-bottom:8px"></div>
+            <pre id="mlReadBody" style="white-space:pre-wrap;word-break:break-word;font:inherit;font-size:0.88rem;margin:0;max-height:55vh;overflow-y:auto"></pre>
+            <div id="mlReadAtt" style="font-size:0.78rem;color:var(--text-sub);margin-top:8px"></div>
+            <div class="n9-set-row"><button class="btn-primary" onclick="mlReply()">Reply</button></div>
+        </div>
+        <div class="card" id="mlWrite" style="display:none">
+            <div class="card-header"><span class="card-title">Write</span><button class="btn-mini" onclick="mlCloseWrite()">Discard</button></div>
+            <div style="font-size:0.78rem;color:var(--text-sub);margin-bottom:6px">From <span id="mlFrom"></span></div>
+            <div class="n9-set-row"><input id="mlTo" type="text" inputmode="email" autocapitalize="none" placeholder="To (comma between addresses)" style="flex:1"></div>
+            <div class="n9-set-row"><input id="mlSubject" type="text" placeholder="Subject" style="flex:1"></div>
+            <div class="input-group"><textarea id="mlText" rows="8" placeholder="Message" style="flex:1"></textarea></div>
+            <div class="n9-set-row"><button class="btn-primary" id="mlSendBtn" onclick="mlSend()">Send</button></div>
+            <div id="mlSendNote" style="font-size:0.78rem;color:var(--brass);margin-top:6px"></div>
         </div>
     </section>
 
@@ -1737,6 +1781,7 @@
             if (tabId === 'auto') loadAuto();
             if (tabId === 'apps' && window.n9AppsOpen) n9AppsOpen();
             if (tabId === 'nexus' && window.nxOpen) nxOpen();
+            if (tabId === 'mail' && window.mlOpen) mlOpen();
             if (window.n9PollSet) n9PollSet(tabId);
             if (window.geTab) geTab(tabId);
             if (tabId === 'settings' && window.rcLoad) rcLoad();
@@ -2708,6 +2753,113 @@
             const j = await r.json().catch(() => ({}));
             document.getElementById('kgOut').innerText = r.ok ? 'Rules saved.' : 'Not saved: ' + (j.error || r.status);
         }
+
+        // ---- Mail tab (through this server; see mail_api.rs) ----
+        let mlAccounts = [], mlCurrent = null, mlOpenMsg = null;
+        const mlEl = id => document.getElementById(id);
+        const mlWhen = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+        function mlNote(msg) { mlEl('mlStatus').innerText = msg || ''; }
+        function mlShowSetup(on) { mlEl('mlSetup').style.display = on ? '' : 'none'; if (on) { mlEl('mlAddNote').innerText = ''; mlEl('mlAddEmail').focus(); } }
+        async function mlOpen() {
+            const s = await bzJson('/api/mail/settings');
+            if (s.error) { mlNote('Mail settings unavailable: ' + s.error); return; }
+            mlAccounts = s.accounts || [];
+            mlEl('mlNotify').checked = !!s.notify;
+            const sel = mlEl('mlAccount');
+            const keep = sel.value;
+            sel.innerHTML = mlAccounts.map(a => `<option value="${esc(a.email)}">${esc(a.email)}</option>`).join('');
+            if (mlAccounts.some(a => a.email === keep)) sel.value = keep;
+            mlEl('mlRemoveBtn').style.display = mlAccounts.length ? '' : 'none';
+            if (!mlAccounts.length) {
+                mlShowSetup(true); mlEl('mlFolder').innerHTML = ''; mlEl('mlList').innerHTML = '';
+                mlNote('No mailbox on this phone yet. Add one above.');
+                return;
+            }
+            mlRefresh();
+        }
+        function mlPickAccount() { mlEl('mlFolder').innerHTML = ''; mlCloseReader(); mlRefresh(); }
+        async function mlRefresh() {
+            const account = mlEl('mlAccount').value; if (!account) return;
+            const folder = mlEl('mlFolder').value || '';
+            mlNote('Loading…');
+            const d = await bzJson('/api/mail/list?account=' + encodeURIComponent(account) + '&mailbox=' + encodeURIComponent(folder));
+            if (d.error) { mlNote(d.kind === 'offline' ? 'Offline: mail needs a network.' : 'Could not load mail: ' + d.error); return; }
+            mlCurrent = d;
+            mlEl('mlFolder').innerHTML = d.mailboxes.map(m => `<option value="${esc(m.id)}"${m.id === d.mailbox ? ' selected' : ''}>${esc(m.name)}${m.unread ? ' (' + m.unread + ')' : ''}</option>`).join('');
+            mlNote(d.emails.length ? '' : 'This folder is empty.');
+            mlEl('mlList').innerHTML = d.emails.map(e =>
+                `<div class="ml-row" onclick="mlRead('${esc(e.id)}')" style="padding:9px 4px;border-bottom:1px solid rgba(255,255,255,0.08);cursor:pointer">` +
+                `<div style="display:flex;justify-content:space-between;gap:8px"><span style="${e.unread ? 'font-weight:700' : 'opacity:0.85'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e.unread ? '&#9679; ' : ''}${esc(e.from || e.to || '')}</span><span style="font-size:0.72rem;color:var(--text-sub);white-space:nowrap">${esc(mlWhen(e.date))}</span></div>` +
+                `<div style="${e.unread ? 'font-weight:600' : ''}">${e.has_attachment ? '&#128206; ' : ''}${esc(e.subject)}</div>` +
+                `<div style="font-size:0.78rem;color:var(--text-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.preview || '')}</div></div>`).join('');
+            mlBadge();
+        }
+        async function mlRead(id) {
+            const account = mlEl('mlAccount').value;
+            const m = await bzJson('/api/mail/message?account=' + encodeURIComponent(account) + '&id=' + encodeURIComponent(id));
+            if (m.error) { mlNote('Could not open the message: ' + m.error); return; }
+            mlOpenMsg = m;
+            mlEl('mlReadSubject').innerText = m.subject;
+            mlEl('mlReadMeta').innerText = 'From ' + m.from + '\nTo ' + m.to + (m.cc ? '\nCc ' + m.cc : '') + '\n' + mlWhen(m.date);
+            mlEl('mlReadBody').innerText = m.text || '(no text in this message)';
+            mlEl('mlReadAtt').innerText = (m.attachments || []).length ? 'Attachments (not downloadable here yet): ' + m.attachments.map(a => a.name || 'unnamed').join(', ') : '';
+            mlEl('mlReader').style.display = '';
+            mlEl('mlReader').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            mlRefresh();
+        }
+        function mlCloseReader() { mlEl('mlReader').style.display = 'none'; mlOpenMsg = null; }
+        function mlCompose(to, subject, text) {
+            mlEl('mlFrom').innerText = mlEl('mlAccount').value;
+            mlEl('mlTo').value = to || ''; mlEl('mlSubject').value = subject || ''; mlEl('mlText').value = text || '';
+            mlEl('mlSendNote').innerText = '';
+            mlEl('mlWrite').style.display = '';
+            mlEl('mlWrite').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            (to ? mlEl('mlText') : mlEl('mlTo')).focus();
+        }
+        function mlCloseWrite() { mlEl('mlWrite').style.display = 'none'; }
+        function mlReply() {
+            const m = mlOpenMsg; if (!m) return;
+            const quoted = '\n\nOn ' + mlWhen(m.date) + ', ' + m.from + ' wrote:\n' + (m.text || '').split('\n').map(l => '> ' + l).join('\n');
+            mlCompose(m.reply_to || m.from, /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject, quoted);
+            mlEl('mlText').setSelectionRange(0, 0);
+        }
+        async function mlSend() {
+            const btn = mlEl('mlSendBtn'); btn.disabled = true; mlEl('mlSendNote').innerText = 'Sending…';
+            const r = await bzJson('/api/mail/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ account: mlEl('mlAccount').value, to: mlEl('mlTo').value, subject: mlEl('mlSubject').value, text: mlEl('mlText').value }) });
+            btn.disabled = false;
+            if (r.error) { mlEl('mlSendNote').innerText = 'Not sent: ' + r.error; return; }
+            mlCloseWrite(); mlNote('Sent from ' + r.from + '.'); mlRefresh();
+        }
+        async function mlAddAccount() {
+            const btn = mlEl('mlAddBtn'); btn.disabled = true; mlEl('mlAddNote').innerText = 'Checking with the mail server…';
+            const r = await bzJson('/api/mail/account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: mlEl('mlAddEmail').value.trim(), password: mlEl('mlAddPass').value }) });
+            btn.disabled = false;
+            if (r.error) { mlEl('mlAddNote').innerText = r.error; return; }
+            mlEl('mlAddPass').value = ''; mlShowSetup(false);
+            await mlOpen(); mlEl('mlAccount').value = r.email; mlPickAccount();
+        }
+        async function mlRemoveAccount() {
+            const email = mlEl('mlAccount').value; if (!email) return;
+            if (!confirm('Remove ' + email + ' from this phone? The mail stays on the server.')) return;
+            const r = await bzJson('/api/mail/account/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+            if (r.error) { mlNote('Could not remove it: ' + r.error); return; }
+            mlCloseReader(); mlOpen();
+        }
+        async function mlSetNotify() {
+            const r = await bzJson('/api/mail/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: mlEl('mlNotify').checked }) });
+            if (r.error) mlNote('Could not save that: ' + r.error);
+        }
+        async function mlBadge() {
+            const u = await bzJson('/api/mail/unread');
+            const b = mlEl('mlBadge'); if (!b) return;
+            b.innerText = u.total ? ' ' + u.total : '';
+            b.style.cssText = u.total ? 'margin-left:4px;padding:0 6px;border-radius:9px;background:var(--brass);color:#000;font-size:0.7rem;font-weight:700' : '';
+        }
+        window.mlOpen = mlOpen;
+        setTimeout(mlBadge, 4000);
+        setInterval(() => { if (!document.hidden) mlBadge(); }, 120000);
 
         // ---- Buzz tab and Board tab (through this server; see buzz_api.rs) ----
         let bzRoom = 'ops', bzReply = null, bzPollTimer = null, bzSender = 'Thom', bzMsgs = [];
