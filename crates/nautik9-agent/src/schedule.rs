@@ -449,7 +449,7 @@ pub struct Runner {
     st: std::sync::Mutex<RunState>,
 }
 
-fn one_line(s: &str, n: usize) -> String {
+pub fn one_line(s: &str, n: usize) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
 }
 

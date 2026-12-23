@@ -69,7 +69,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS messages (session_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL,
                  rating INTEGER, PRIMARY KEY (session_id, idx));
              CREATE TABLE IF NOT EXISTS playbook_approvals (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL, approved_at TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS playbook_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, trigger TEXT NOT NULL, ok INTEGER NOT NULL, report TEXT NOT NULL, at TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS playbook_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, trigger TEXT NOT NULL, ok INTEGER NOT NULL, report TEXT NOT NULL, at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS kv (ns TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (ns, k));",
         )
         .map_err(|e| e.to_string())?;
         crate::schedule::init_table(&conn).map_err(|e| e.to_string())?;
@@ -79,6 +80,29 @@ impl Store {
     /// The connection, for tables that live in the same file (schedules).
     pub fn shared_conn(&self) -> Arc<Mutex<Connection>> {
         self.conn.clone()
+    }
+
+    /// One JSON value of a named space (`queue`, `loci`, `router`, `lisp`).
+    pub async fn kv_get(&self, ns: &str, k: &str) -> Result<Option<serde_json::Value>, String> {
+        let c = self.conn.lock().await;
+        let t: Option<String> = c.query_row("SELECT v FROM kv WHERE ns = ?1 AND k = ?2", params![ns, k], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+        t.map(|t| serde_json::from_str(&t).map_err(|e| format!("{ns}/{k}: {e}"))).transpose()
+    }
+
+    pub async fn kv_set(&self, ns: &str, k: &str, v: &serde_json::Value) -> Result<(), String> {
+        let c = self.conn.lock().await;
+        c.execute("INSERT INTO kv (ns, k, v) VALUES (?1, ?2, ?3) ON CONFLICT(ns, k) DO UPDATE SET v = excluded.v", params![ns, k, v.to_string()]).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Change one value in place: `f` gets the stored value (or None) and returns the new one with a
+    /// result. The connection is held throughout, so two writers never lose each other's change.
+    pub async fn kv_update<T>(&self, ns: &str, k: &str, f: impl FnOnce(Option<serde_json::Value>) -> Result<(serde_json::Value, T), String>) -> Result<T, String> {
+        let c = self.conn.lock().await;
+        let t: Option<String> = c.query_row("SELECT v FROM kv WHERE ns = ?1 AND k = ?2", params![ns, k], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+        let old = t.map(|t| serde_json::from_str(&t).map_err(|e| format!("{ns}/{k}: {e}"))).transpose()?;
+        let (new, out) = f(old)?;
+        c.execute("INSERT INTO kv (ns, k, v) VALUES (?1, ?2, ?3) ON CONFLICT(ns, k) DO UPDATE SET v = excluded.v", params![ns, k, new.to_string()]).map_err(|e| e.to_string())?;
+        Ok(out)
     }
 
     /// Record approval of a playbook: the SHA-256 of its JSON at the time.

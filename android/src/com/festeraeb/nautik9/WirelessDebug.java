@@ -127,8 +127,104 @@ final class WirelessDebug {
         return false;
     }
 
+    // Watch for the fleet check-in: whether Wireless debugging is on (by anyone, the owner too) and
+    // its port, re-read every few minutes because the port changes each time it is switched on.
+    private static Boolean lastOn;
+    private static String lastPort = "";
+    private static long lastLook;
+    private static final java.util.concurrent.atomic.AtomicBoolean looking = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static void watch(final Context c) throws Exception {
+        final boolean on = isOn(c);
+        long now = System.currentTimeMillis();
+        if (lastOn == null || lastOn != on) {
+            lastOn = on;
+            JSONObject patch = new JSONObject().put("wireless_debugging", on);
+            if (!on) patch.put("adb_port", JSONObject.NULL).put("adb_port_note", JSONObject.NULL);
+            post(c, patch);
+            lastPort = "";
+            lastLook = 0;
+        }
+        if (!on || !wifiConnected(c)) return;
+        long every = lastPort.isEmpty() ? 60_000 : 300_000;
+        if (now - lastLook < every || !looking.compareAndSet(false, true)) return;
+        lastLook = now;
+        new Thread(() -> {
+            try {
+                String[] found = discoverPort(c, 10_000);
+                String key = found[0] != null ? found[0] : "";
+                if (!key.equals(lastPort) || key.isEmpty()) {
+                    lastPort = key;
+                    JSONObject patch = new JSONObject().put("wireless_debugging", true);
+                    if (found[0] != null) patch.put("adb_port", Integer.parseInt(found[0])).put("adb_port_note", JSONObject.NULL);
+                    else patch.put("adb_port", JSONObject.NULL).put("adb_port_note", found[1]);
+                    post(c, patch);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                looking.set(false);
+            }
+        }, "adb-port-watch").start();
+    }
+
+    // ---- on by itself at home (config/debug.json auto_on, switch in Settings > Remote care) ----
+
+    /** This Wi-Fi connection as {network it is, this one connection to it}, or null without Wi-Fi. */
+    private static String[] wifi(Context c) {
+        ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+        for (android.net.Network n : cm.getAllNetworks()) {
+            NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+            android.net.LinkProperties lp = cm.getLinkProperties(n);
+            if (nc == null || lp == null || !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+            for (android.net.RouteInfo r : lp.getRoutes()) {
+                if (r.isDefaultRoute() && r.getGateway() instanceof java.net.Inet4Address)
+                    return new String[] {r.getGateway().getHostAddress(), Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0) + ":" + n.getNetworkHandle()};
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Android switches Wireless debugging off at every restart and when Wi-Fi goes. With auto_on it is switched on
+     * again, once for each connection to a Wi-Fi where it was on before; so what the owner switches off stays
+     * off until the next connection, and no other Wi-Fi is ever opened. Android itself also asks before it allows a new one.
+     */
+    private static void keepOnAtHome(Context c) {
+        boolean want;
+        try {
+            File f = new File(new File(c.getFilesDir(), "config"), "debug.json");
+            want = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)).optBoolean("auto_on", false);
+        } catch (Exception e) {
+            want = false;
+        }
+        String[] w = want && hasPermission(c) ? wifi(c) : null;
+        if (w == null) return;
+        SharedPreferences p = prefs(c);
+        Set<String> known = p.getStringSet("home_wifi", new HashSet<>());
+        if (isOn(c)) {
+            if (!known.contains(w[0])) {
+                Set<String> more = new HashSet<>(known);
+                more.add(w[0]);
+                p.edit().putStringSet("home_wifi", more).apply();
+            }
+            if (!w[1].equals(p.getString("auto_done", ""))) p.edit().putString("auto_done", w[1]).apply();
+        } else if (known.contains(w[0]) && !w[1].equals(p.getString("auto_done", ""))) {
+            p.edit().putString("auto_done", w[1]).apply();
+            String err = set(c, true);
+            android.util.Log.i("NautiK9", "Wireless debugging on by itself at home: " + (err == null ? "yes" : err));
+        }
+    }
+
     /** Called every poll: report the permission when it changes, expire a prompt, switch off when idle. */
     static void tick(Context c) {
+        try {
+            keepOnAtHome(c);
+        } catch (Exception ignored) {
+        }
+        try {
+            watch(c);
+        } catch (Exception ignored) {
+        }
         try {
             boolean perm = hasPermission(c);
             if (lastPermission == null || lastPermission != perm) {

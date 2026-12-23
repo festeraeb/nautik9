@@ -26,6 +26,7 @@ type FnJoin = unsafe extern "C" fn(Client, *const c_char, *const c_char, *mut *m
 type FnOutJson = unsafe extern "C" fn(Client, *mut *mut c_char) -> c_int;
 type FnClient = unsafe extern "C" fn(Client) -> c_int;
 type FnOpenEgress = unsafe extern "C" fn(Client, *const c_char, u16, *mut u16) -> c_int;
+type FnExposeService = unsafe extern "C" fn(Client, u16, *const c_char) -> c_int;
 type FnSetAddressMap = unsafe extern "C" fn(*const c_char) -> c_int;
 
 /// Function table of one loaded SDK.
@@ -55,6 +56,7 @@ pub struct Sdk {
     resume: FnClient,
     suspend: FnClient,
     open_egress: FnOpenEgress,
+    expose_service: Option<FnExposeService>,
     /// Optional: only SDK builds with the client address map (see README) have it.
     set_address_map: Option<FnSetAddressMap>,
 }
@@ -106,6 +108,7 @@ impl Sdk {
                 };
             }
             let set_address_map = lib.get::<FnSetAddressMap>(b"ln_set_address_map\0").ok().map(|s| *s);
+            let expose_service = lib.get::<FnExposeService>(b"ln_mesh_expose_service\0").ok().map(|s| *s);
             Ok(Sdk {
                 free: sym!("ln_free"),
                 set_ca: sym!("ln_set_ca_bundle_path"),
@@ -130,6 +133,7 @@ impl Sdk {
                 resume: sym!("ln_resume"),
                 suspend: sym!("ln_suspend"),
                 open_egress: sym!("ln_mesh_open_egress"),
+                expose_service,
                 set_address_map,
                 path,
                 _lib: lib,
@@ -267,5 +271,12 @@ impl Sdk {
         let mut lp: u16 = 0;
         let r = unsafe { (self.open_egress)(c, cstr(ip).as_ptr(), port, &mut lp) };
         if r == 0 && lp != 0 { Ok(lp) } else { Err(format!("mesh route to {ip}:{port}: {}", code_name(r))) }
+    }
+    pub fn expose_service(&self, c: Client, vport: u16, target: &str) -> Result<(), String> {
+        let Some(f) = self.expose_service else {
+            return Err("SDK build lacks ln_mesh_expose_service".into());
+        };
+        let r = unsafe { f(c, vport, cstr(target).as_ptr()) };
+        if r == 0 { Ok(()) } else { Err(format!("mesh expose :{vport} -> {target}: {}", code_name(r))) }
     }
 }

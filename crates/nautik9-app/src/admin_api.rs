@@ -528,3 +528,36 @@ mod tests {
         assert!(interface_addrs().iter().any(|(_, a)| a.is_loopback()), "getifaddrs works on this machine");
     }
 }
+
+
+// ---- waking the on-device model from the server (operator 2026-12-15) ----
+
+static WAKE_QUEUE: std::sync::OnceLock<Arc<Mutex<Vec<Value>>>> = std::sync::OnceLock::new();
+
+/// Called once at serve start: lets the model chain ask the Android service to start the
+/// on-device model (a `wake_model` action on /api/admin/pending, which the service polls every 5 s).
+pub fn install_local_waker(pending: Arc<Mutex<Vec<Value>>>) {
+    let _ = WAKE_QUEUE.set(pending);
+    nautik9_lemonade::set_local_waker(wake_local);
+}
+
+fn wake_local(base_url: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+    Box::pin(async move {
+        let Some(q) = WAKE_QUEUE.get() else { return false };
+        if let Ok(mut p) = q.lock() {
+            if !p.iter().any(|a| a["kind"] == "wake_model") {
+                p.push(json!({"id": uuid::Uuid::new_v4().to_string(), "kind": "wake_model",
+                              "created": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)}));
+            }
+        }
+        for _ in 0..60 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if nautik9_lemonade::local_ready(&base_url).await {
+                if let Ok(mut p) = q.lock() { p.retain(|a| a["kind"] != "wake_model"); }
+                return true;
+            }
+        }
+        if let Ok(mut p) = q.lock() { p.retain(|a| a["kind"] != "wake_model"); }
+        false
+    })
+}

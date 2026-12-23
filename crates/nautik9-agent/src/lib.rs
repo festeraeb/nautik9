@@ -16,6 +16,9 @@
 //! - [`playbook`], [`playbook_ext`]: Jade-style Playbooks (deterministic JSON task lists run through the tools).
 //! - [`flow`]: triggers (schedule, webhook, note_changed, sms_received) that fire approved playbooks or prompts.
 //! - [`knowledge`]: facts, rules and a Datalog reasoner whose answers are proven, contradicted or unknown.
+//! - [`turn`]: what one turn may do (queue permissions, stop, the routed model).
+//! - [`queue`]: the three-tier task queue and autonomous mode. [`gantt`]: Plans (project timelines).
+//! - [`router`]: `decide` and the model router. [`loci`]: the vault map. [`lisp`]: Jade Lisp.
 //! - [`html2md`]: page HTML to Markdown for `web_fetch`.
 
 pub mod agent;
@@ -33,5 +36,11 @@ pub mod tot;
 pub mod playbook_ext;
 pub mod store;
 pub mod tools;
+pub mod turn;
+pub mod queue;
+pub mod gantt;
+pub mod router;
+pub mod loci;
+pub mod lisp;
 
-pub use agent::{Agent, AgentConfig, ChatVoice, Theme, TurnResult, voice_line};
+pub use agent::{mack_intro, Agent, AgentConfig, ChatVoice, Theme, TurnResult, voice_line};

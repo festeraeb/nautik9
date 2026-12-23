@@ -14,11 +14,17 @@ use nautik9_lemonade::{LemonadeConfig, LemonadeModule};
 use nautik9_wayfinder::{WayfinderModule, WayfinderVault};
 
 mod admin_api;
+mod alarm_api;
+mod home;
 mod debug_api;
 mod agent_api;
 mod apps_api;
 mod buzz_api;
 mod godseye_api;
+mod jade_api;
+mod servers_api;
+mod checkin_api;
+mod fleet_checkin;
 mod agent_ext;
 mod flow_api;
 mod auth;
@@ -323,6 +329,8 @@ struct AppState {
     agent: Result<std::sync::Arc<nautik9_agent::Agent>, String>,
     /// Runs schedules, `Jade/crontab` and the heartbeat (None when the agent is unavailable).
     scheduler: Option<std::sync::Arc<nautik9_agent::schedule::Runner>>,
+    /// The task queue (None when the agent is unavailable). It works on its own only when the owner turned it on.
+    queue: Option<std::sync::Arc<nautik9_agent::queue::Runner>>,
     /// Remote care switch, source gate, pending device actions (admin_api.rs).
     admin: admin_api::Admin,
 }
@@ -347,6 +355,7 @@ impl AppState {
             sms_bridge: SmsBridge::App,
             agent: Err("test state".into()),
             scheduler: None,
+            queue: None,
             admin: admin_api::Admin::for_test(dir),
         }
     }
@@ -431,11 +440,15 @@ fn build_router(state: AppState, token: String) -> axum::Router {
         .merge(apps_api::routes())
         .merge(buzz_api::routes())
         .merge(godseye_api::routes())
+        .merge(servers_api::routes())
+        .merge(jade_api::routes())
+        .merge(checkin_api::routes())
         .merge(admin_api::routes())
         .merge(debug_api::routes())
         .merge(tts::routes())
         .merge(nexus_api::routes())
         .merge(mail_api::routes())
+        .merge(alarm_api::routes())
         .merge(nexus_admin::routes())
         .layer(axum::middleware::from_fn_with_state(
             std::sync::Arc::new(token),
@@ -585,6 +598,7 @@ async fn serve_mobile_web(
             },
             Err(_) => None,
         },
+        queue: agent.as_ref().ok().map(|a| nautik9_agent::queue::Runner::new(a.clone())),
         agent,
         lemonade,
         fleet_url: opts.fleet_url.clone(),
@@ -600,6 +614,10 @@ async fn serve_mobile_web(
         r.spawn();
         println!("Agent: scheduler running (ticks every 30 s; Jade/crontab, Jade/HEARTBEAT.md, log Jade/Logs/cron.log)");
     }
+    if let Some(q) = &state.queue {
+        q.spawn();
+        println!("Agent: queue ready (works on its own only when switched on in the Queue tab)");
+    }
     if let Ok(a) = &state.agent {
         nautik9_agent::flow::FlowRunner::new(a.clone()).spawn();
         println!("Agent: flows running (schedule and note_changed triggers checked every 30 s; Jade/Flows/<name>.json, only approved flows fire)");
@@ -612,6 +630,21 @@ async fn serve_mobile_web(
     }
     admin_api::clean_update_dir(&state.admin.update_dir);
     mail_api::spawn_poller(opts.config_dir.clone());
+    alarm_api::spawn(opts.config_dir.clone());
+    checkin_api::spawn_flusher(opts.config_dir.clone());
+    godseye_api::spawn_relays(state.fleet_url.clone(), opts.config_dir.clone());
+    debug_api::spawn_offers(state.clone());
+    fleet_checkin::spawn(state.clone(), opts.config_dir.clone(), opts.port);
+    admin_api::install_local_waker(state.admin.pending.clone());
+    // The phone model gets a short Mack and the tools that help on a boat (operator 2026-12-15).
+    nautik9_lemonade::set_local_prompt(nautik9_lemonade::LocalPrompt {
+        system: "You are Mack, Thom's young vizsla and a sailing dog at the helm of NautiK9. You talk warmly and briefly, \
+                 like a happy dog who is also a good first mate. Home is out of reach, so you are running on the phone. \
+                 Use web_search for facts and news, weather for weather, search and read for Thom's notes, memory for things \
+                 to remember. Never make up a number: if a tool fails, say so.".into(),
+        tools: ["web_search", "weather", "search", "read", "memory"].iter().map(|s| s.to_string()).collect(),
+        max_messages: 6,
+    });
     let state_remote_care = state.admin.remote_care().enabled;
     let app = build_router(state, token.clone()).layer(axum::Extension(webxdc_api::Runtime { config_dir: opts.config_dir.clone(), secret: token.clone() }));
 
@@ -765,7 +798,7 @@ async fn handle_chat(
         theme: nautik9_agent::Theme::parse(payload["theme"].as_str().unwrap_or("sail")),
         plain: payload["plain"].as_bool().unwrap_or(false),
     });
-    let system = format!("You are Mighty Mack, a NautiDog and helpful companion (sometimes).\n\n{voice}");
+    let system = format!("{}\n\n{voice}", nautik9_agent::mack_intro());
 
     match state
         .lemonade
@@ -1245,13 +1278,31 @@ async fn handle_avatar_action(
     }))
 }
 
+/// The page, with a mark of this build on every script and style address. A web view that kept the last version's
+/// voice.js (it was allowed to for an hour) asks for a new address after an update and cannot run the old one.
 fn get_mobile_html() -> &'static str {
-    include_str!("index.html")
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| {
+        let mark: String = format!("{}{}", admin_api::GIT, admin_api::BUILT).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let page = include_str!("index.html");
+        page.replace(".js\"></script>", &format!(".js?v={mark}\"></script>")).replace(".css\">", &format!(".css?v={mark}\">"))
+    })
 }
 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_script_and_style_address_carries_the_build() {
+        let page = super::get_mobile_html();
+        for tag in ["src=\"/static/", "href=\"/static/"] {
+            for part in page.split(tag).skip(1) {
+                let addr = part.split('"').next().unwrap();
+                assert!(addr.contains("?v="), "{addr} can be an old copy");
+            }
+        }
+    }
+
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -1292,6 +1343,7 @@ mod tests {
             sms_bridge,
             agent: agent_api::build_agent(dir, &dir.join("vault.db"), std::sync::Arc::new(dead_lemonade()), Default::default()),
             scheduler: None,
+            queue: None,
             admin: admin_api::Admin::for_test(dir),
         };
         let state = AppState { scheduler: state.agent.as_ref().ok().map(|a| nautik9_agent::schedule::Runner::new(a.clone(), 0)), ..state };
@@ -1618,13 +1670,22 @@ mod tests {
         assert!(html.contains("data-act") && html.contains("'approve'") && html.contains("confirm("), "approve asks the owner first");
     }
 
+    #[test]
+    fn ui_has_the_queue_plans_and_map_tabs() {
+        let html = get_mobile_html();
+        for t in ["queue", "plans", "map"] {
+            assert!(html.contains(&format!("switchTab('{t}', this)")) && html.contains(&format!("id=\"pane-{t}\"")), "{t}");
+        }
+        assert!(html.contains("/static/jade-pages.js") && html.contains("jpOpen(tabId)"));
+    }
+
     #[tokio::test]
     async fn api_requires_token_except_health() {
         let d = tempfile::tempdir().unwrap();
         let a = app(d.path());
         let (s, _) = call(&a, "GET", "/api/health", None, None).await;
         assert_eq!(s, StatusCode::OK);
-        for uri in ["/api/sms/inbox", "/api/notes", "/api/status", "/api/fleet/status", "/api/tags", "/api/providers", "/assets/mack.jpg", "/api/agent/playbooks"] {
+        for uri in ["/api/sms/inbox", "/api/notes", "/api/status", "/api/fleet/status", "/api/tags", "/api/providers", "/assets/mack.jpg", "/api/agent/playbooks", "/api/queue", "/api/plans", "/api/router", "/api/loci", "/api/servers/reach"] {
             let (s, _) = call(&a, "GET", uri, None, None).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri} must need a token");
         }

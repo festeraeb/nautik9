@@ -9,6 +9,8 @@ description = "NautiK9 agent: chat sessions, a tool-calling loop and Jade Vault-
 nautik9-core = { path = "../nautik9-core" }
 nautik9-wayfinder = { path = "../nautik9-wayfinder" }
 nautik9-lemonade = { path = "../nautik9-lemonade" }
+# Mack is one character in every home: the Familiar repo must be checked out beside this one (../familiar).
+familiar-core = { path = "../../../familiar/core" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

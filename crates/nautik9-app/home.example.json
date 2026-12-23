@@ -1,0 +1,13 @@
+{
+  "hq": ["home-server", 17700],
+  "admission": ["home-server", 19794],
+  "alarm": {
+    "room": "alarm-room",
+    "door": "alarm-sender",
+    "homes": [["home-server", 15560], ["standby-server", 15560]],
+    "case_url": "https://example.org/alarm/cases/"
+  },
+  "checkin_base": "https://example.org/team/",
+  "bmc_peer": "standby-server",
+  "bmc": [["server-1", 18441], ["server-2", 18442]]
+}

@@ -10,6 +10,13 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    // The home's names and ports: a private file for a real build, placeholders otherwise.
+    println!("cargo:rerun-if-env-changed=NAUTIK9_HOME_JSON");
+    println!("cargo:rerun-if-changed=home.example.json");
+    let home = std::env::var("NAUTIK9_HOME_JSON").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "home.example.json".into());
+    println!("cargo:rerun-if-changed={home}");
+    std::fs::copy(&home, std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("home.json")).unwrap_or_else(|e| panic!("{home}: {e}"));
+
     let sha = git(&["rev-parse", "--short=9", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let dirty = Command::new("git").args(["diff", "--quiet", "HEAD", "--"]).status().map(|s| !s.success()).unwrap_or(false);
     println!("cargo:rustc-env=NAUTIK9_GIT_SHA={sha}{}", if dirty { "-dirty" } else { "" });

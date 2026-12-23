@@ -98,6 +98,20 @@ pub fn local_model_idle_seconds() -> Option<u64> {
     }
 }
 
+/// The provider list for one request: the routed one first (with its model), then the others.
+fn arrange(all: &[Provider], opts: &ChatOpts) -> Vec<Provider> {
+    let mut rest: Vec<Provider> = all.iter().filter(|p| !(opts.skip_offline && p.offline)).cloned().collect();
+    let Some((name, model)) = &opts.route else { return rest };
+    let Some(i) = rest.iter().position(|p| p.name == *name) else { return if opts.route_only { vec![] } else { rest } };
+    let first = Provider { model: model.clone().or_else(|| rest[i].model.clone()), ..rest[i].clone() };
+    if opts.route_only {
+        return vec![first];
+    }
+    // The same endpoint stays in the chain with its usual model: a wrong model name must not lose it.
+    rest.insert(0, first);
+    rest
+}
+
 /// Providers to try for this request: `offline_only` keeps only local ones; when the device
 /// is offline, remote ones are listed in `skipped` instead of being tried.
 fn plan_chain(providers: &[Provider], offline_only: bool) -> (Vec<Provider>, Vec<String>) {
@@ -171,6 +185,93 @@ pub struct NexusRoute {
 
 type MeshResolver = fn(&NexusRoute) -> Result<String, String>;
 static MESH_RESOLVER: std::sync::OnceLock<MeshResolver> = std::sync::OnceLock::new();
+
+/// Wakes the on-device model when it is asleep; resolves true once it answers. Installed by the
+/// phone app (the Android service starts llama-server). Without one, an asleep model just fails.
+pub type LocalWaker = fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
+static LOCAL_WAKER: std::sync::OnceLock<LocalWaker> = std::sync::OnceLock::new();
+
+pub fn set_local_waker(f: LocalWaker) {
+    let _ = LOCAL_WAKER.set(f);
+}
+
+/// Before an `offline` (on-device) provider is tried: if it does not take a connection, wake it
+/// and wait. Err says why it is still not there. Operator 2026-12-15: when home cannot be reached,
+/// the model on the phone is woken and used.
+pub async fn ensure_local(base_url: &str) -> Result<(), String> {
+    // An open port is not enough: llama-server answers 503 while the model is still loading.
+    if local_ready(base_url).await {
+        return Ok(());
+    }
+    match LOCAL_WAKER.get() {
+        Some(w) => if w(base_url.to_string()).await { Ok(()) } else { Err("asleep, and it did not wake within 60 s".into()) },
+        None => Err("asleep (nothing here can wake it)".into()),
+    }
+}
+
+/// A short prompt for the on-device model. The full agent prompt (character, rules, every tool)
+/// runs to ~10k tokens, over the phone model's 8192 context, and a phone CPU reads ~13 tokens/s
+/// (measured 2026-12-15), so the phone model gets a short system prompt, a few tools and only the
+/// recent turns. The fixed part stays in llama-server's cache, so later turns start fast.
+#[derive(Debug, Clone)]
+pub struct LocalPrompt {
+    pub system: String,
+    /// Tool names the on-device model is offered (others are dropped for it).
+    pub tools: Vec<String>,
+    /// Non-system messages kept, counted back from the end (cut at a user turn).
+    pub max_messages: usize,
+}
+static LOCAL_PROMPT: std::sync::OnceLock<LocalPrompt> = std::sync::OnceLock::new();
+
+pub fn set_local_prompt(p: LocalPrompt) {
+    let _ = LOCAL_PROMPT.set(p);
+}
+
+/// The messages and tools as the on-device model gets them (unchanged when no LocalPrompt is set).
+pub fn shrink_for_local(messages: &[serde_json::Value], tools: Option<&serde_json::Value>) -> (Vec<serde_json::Value>, Option<serde_json::Value>) {
+    let Some(lp) = LOCAL_PROMPT.get() else { return (messages.to_vec(), tools.cloned()) };
+    shrink_with(lp, messages, tools)
+}
+
+pub fn shrink_with(lp: &LocalPrompt, messages: &[serde_json::Value], tools: Option<&serde_json::Value>) -> (Vec<serde_json::Value>, Option<serde_json::Value>) {
+    let rest: Vec<&serde_json::Value> = messages.iter().filter(|m| m["role"] != "system").collect();
+    let mut start = rest.len().saturating_sub(lp.max_messages);
+    // Start at a user turn so a tool result never comes without the call that asked for it.
+    while start < rest.len() && rest[start]["role"] != "user" {
+        start += 1;
+    }
+    if start == rest.len() {
+        start = rest.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+    }
+    let mut out = vec![serde_json::json!({"role": "system", "content": lp.system})];
+    out.extend(rest[start..].iter().map(|m| (*m).clone()));
+    let tools = tools.and_then(|t| t.as_array()).map(|a| {
+        serde_json::Value::Array(a.iter().filter(|t| {
+            let n = t["function"]["name"].as_str().or(t["name"].as_str()).unwrap_or("");
+            lp.tools.iter().any(|w| w == n)
+        }).cloned().collect())
+    });
+    (out, tools)
+}
+
+/// Request timeout for `offline` (on-device) providers: NAUTIK9_LOCAL_TIMEOUT_SECS, default 240.
+pub fn local_timeout_secs() -> u64 {
+    std::env::var("NAUTIK9_LOCAL_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(240)
+}
+
+/// True when the endpoint takes connections and does not say it is still loading (llama-server
+/// answers 503 on /health until the model is loaded; servers without /health count as ready).
+pub async fn local_ready(base_url: &str) -> bool {
+    if !tcp_reachable(base_url, Duration::from_millis(800)).await {
+        return false;
+    }
+    let root = base_url.trim_end_matches('/').trim_end_matches("/v1");
+    let c = reqwest::Client::builder().timeout(Duration::from_secs(3)).build().unwrap_or_default();
+    match c.get(format!("{root}/health")).send().await {
+        Ok(r) => r.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        Err(_) => false,
+    }
+}
 
 /// Installed by the app when the Nexus module is present: maps a route to a loopback base URL.
 pub fn set_mesh_resolver(f: MeshResolver) {
@@ -293,6 +394,23 @@ pub struct RawAnswer {
     pub duration_ms: u64,
     /// A router's X-Routed-Lane header (which backend lane answered), if it sent one.
     pub lane: Option<String>,
+    /// `choices[0].logprobs` as the endpoint sent it (only when asked for through `ChatOpts::extra`).
+    pub logprobs: Option<serde_json::Value>,
+}
+
+/// How one request uses the chain (see [`LemonadeModule::chat_with`]).
+#[derive(Debug, Clone, Default)]
+pub struct ChatOpts {
+    /// Only endpoints marked `offline`.
+    pub offline_only: bool,
+    /// Never the on-device model (work nobody is waiting for must not drain the phone).
+    pub skip_offline: bool,
+    /// Try this (provider name, model) first; the rest of the chain follows with its own models.
+    pub route: Option<(String, Option<String>)>,
+    /// Only the routed provider; no fallback.
+    pub route_only: bool,
+    /// Extra request fields, for example `logprobs`.
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Every endpoint failed. Carries one line per attempt; never an invented reply.
@@ -330,6 +448,9 @@ impl LemonadeModule {
     }
 
     fn authed(&self, rb: reqwest::RequestBuilder, p: &Provider) -> reqwest::RequestBuilder {
+        // An on-device model on a phone CPU needs minutes for a long agent prompt (instructions and
+        // the tool list) before its first word; the general timeout is sized for home servers.
+        let rb = if p.offline { rb.timeout(Duration::from_secs(local_timeout_secs().max(self.config.timeout_seconds))) } else { rb };
         let rb = match &p.api_key {
             Some(k) if !k.is_empty() => rb.bearer_auth(k),
             _ => rb,
@@ -389,7 +510,10 @@ impl LemonadeModule {
         let req = ChatCompletionRequest {
             model: model.clone(),
             messages: vec![
-                ChatMessage { role: "system".into(), content: system_prompt.to_string() },
+                ChatMessage { role: "system".into(), content: match (p.offline, LOCAL_PROMPT.get()) {
+                    (true, Some(lp)) => lp.system.clone(),
+                    _ => system_prompt.to_string(),
+                } },
                 ChatMessage { role: "user".into(), content: prompt.to_string() },
             ],
             temperature: 0.3,
@@ -443,6 +567,10 @@ impl LemonadeModule {
         }
         for p in &chain {
             if p.offline {
+                if let Err(e) = ensure_local(&p.base_url).await {
+                    attempts.push(format!("{} ({}): {}", p.name, p.base_url, e));
+                    continue;
+                }
                 note_local_model_use();
             } else if is_tailnet_url(&p.base_url) && !tailnet_reachable(&p.base_url).await {
                 attempts.push(format!("{} ({}): skipped, can't reach home (no answer in 5 s; is Tailscale connected?)", p.name, p.base_url));
@@ -477,32 +605,55 @@ impl LemonadeModule {
         max_tokens: Option<u32>,
         offline_only: bool,
     ) -> Result<RawAnswer, ChatFailure> {
+        self.chat_with(messages, tools, max_tokens, &ChatOpts { offline_only, ..Default::default() }).await
+    }
+
+    /// As [`Self::chat_messages`], with a chosen first endpoint and extra request fields.
+    pub async fn chat_with(
+        &self,
+        messages: &[serde_json::Value],
+        tools: Option<&serde_json::Value>,
+        max_tokens: Option<u32>,
+        opts: &ChatOpts,
+    ) -> Result<RawAnswer, ChatFailure> {
         let start = Instant::now();
-        let (chain, mut attempts) = plan_chain(&self.config.providers, offline_only);
+        let providers = arrange(&self.config.providers, opts);
+        let (chain, mut attempts) = plan_chain(&providers, opts.offline_only);
         if chain.is_empty() {
             let error = if attempts.is_empty() { "no model endpoint is configured" } else { "the phone is offline and no on-device model is configured" };
             return Err(ChatFailure { error: error.to_string(), attempts });
         }
-        for p in &chain {
+        // The routed endpoint is always the first of `providers`; it may have been skipped above.
+        let routed_name = opts.route.as_ref().and_then(|_| providers.first()).map(|p| (p.name.clone(), p.model.clone()));
+        for (k, p) in chain.iter().enumerate() {
+            let routed = k == 0 && routed_name.as_ref().is_some_and(|(n, _)| p.name == *n || p.name == format!("{n} (Nexus)"));
             if p.offline {
+                if let Err(e) = ensure_local(&p.base_url).await {
+                    attempts.push(format!("{} ({}): {}", p.name, p.base_url, e));
+                    continue;
+                }
                 note_local_model_use();
             } else if is_tailnet_url(&p.base_url) && !tcp_reachable(&p.base_url, Duration::from_secs(2)).await {
                 attempts.push(format!("{} ({}): skipped, can't reach home (no answer in 5 s; is Tailscale connected?)", p.name, p.base_url));
                 continue;
             }
-            let model = match self.resolve_model(p).await {
+            let model = match if let (true, Some(m)) = (routed, &p.model) { Ok(m.clone()) } else { self.resolve_model(p).await } {
                 Ok(m) => m,
                 Err(e) => {
                     attempts.push(format!("{} ({}): {}", p.name, p.base_url, e));
                     continue;
                 }
             };
+            let (msgs, tls) = if p.offline { shrink_for_local(messages, tools) } else { (messages.to_vec(), tools.cloned()) };
             let mut body = serde_json::json!({
-                "model": model, "messages": messages, "temperature": 0.3, "stream": false,
+                "model": model, "messages": msgs, "temperature": 0.3, "stream": false,
                 "max_tokens": max_tokens.unwrap_or(self.config.max_tokens),
             });
-            if let Some(t) = tools.filter(|t| t.as_array().is_some_and(|a| !a.is_empty())) {
-                body["tools"] = t.clone();
+            if let Some(t) = tls.filter(|t| t.as_array().is_some_and(|a| !a.is_empty())) {
+                body["tools"] = t;
+            }
+            for (k, v) in &opts.extra {
+                body[k.as_str()] = v.clone();
             }
             let url = format!("{}/chat/completions", p.base_url.trim_end_matches('/'));
             let res = async {
@@ -527,11 +678,11 @@ impl LemonadeModule {
                         "empty reply".to_string()
                     });
                 }
-                Ok((msg, routed.or_else(|| v["model"].as_str().filter(|m| !m.is_empty() && *m != "auto").map(str::to_string)), v["choices"][0]["finish_reason"].as_str().map(str::to_string), lane))
+                Ok((msg, routed.or_else(|| v["model"].as_str().filter(|m| !m.is_empty() && *m != "auto").map(str::to_string)), v["choices"][0]["finish_reason"].as_str().map(str::to_string), lane, v["choices"][0].get("logprobs").filter(|l| !l.is_null()).cloned()))
             }
             .await;
             match res {
-                Ok((message, m, finish_reason, lane)) => {
+                Ok((message, m, finish_reason, lane, logprobs)) => {
                     return Ok(RawAnswer {
                         message,
                         model: m.unwrap_or(model),
@@ -540,6 +691,7 @@ impl LemonadeModule {
                         finish_reason,
                         duration_ms: start.elapsed().as_millis() as u64,
                         lane,
+                        logprobs,
                     })
                 }
                 Err(e) => attempts.push(format!("{} ({}): {}", p.name, p.base_url, e)),
@@ -870,5 +1022,60 @@ mod tests {
         assert!(c.providers[0].offline);
         std::fs::write(&p, "{not json").unwrap();
         assert!(LemonadeConfig::load(&p).is_err());
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    /// An on-device endpoint that takes no connection, with no waker installed, fails fast with
+    /// the reason instead of waiting for a connect timeout.
+    #[tokio::test]
+    async fn an_asleep_local_model_with_no_waker_says_so() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let t = std::time::Instant::now();
+        let e = super::ensure_local(&format!("http://127.0.0.1:{port}/v1")).await.unwrap_err();
+        assert!(e.contains("asleep"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3));
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use axum::{http::StatusCode, routing::get, Router};
+    /// A server that is up but still loading its model (503 on /health) is not ready.
+    #[tokio::test]
+    async fn loading_model_is_not_ready() {
+        let app = Router::new().route("/health", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        assert!(!super::local_ready(&base).await);
+        let e = super::ensure_local(&base).await.unwrap_err();
+        assert!(e.contains("asleep"), "{e}");
+    }
+}
+
+
+#[cfg(test)]
+mod shrink_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn local_prompt_keeps_recent_turns_from_a_user_turn_and_listed_tools() {
+        let lp = LocalPrompt { system: "short".into(), tools: vec!["weather".into()], max_messages: 3 };
+        let msgs = vec![
+            json!({"role":"system","content":"very long"}),
+            json!({"role":"user","content":"a"}), json!({"role":"assistant","content":"b"}),
+            json!({"role":"user","content":"c"}),
+            json!({"role":"assistant","tool_calls":[{"id":"1"}]}), json!({"role":"tool","content":"r"}),
+        ];
+        let tools = json!([{"type":"function","function":{"name":"weather"}},{"type":"function","function":{"name":"web_fetch"}}]);
+        let (m, t) = shrink_with(&lp, &msgs, Some(&tools));
+        assert_eq!(m[0]["content"], "short");
+        assert_eq!(m[1]["content"], "c"); // cut moved forward to the user turn, never to the tool result
+        assert_eq!(m.len(), 4);
+        assert_eq!(t.unwrap().as_array().unwrap().len(), 1);
     }
 }

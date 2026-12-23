@@ -99,6 +99,9 @@ final class Engines {
             pb.environment().put("HOME", files.getPath());
             // Reported by GET /api/admin/version, so the fleet can see which app build runs.
             pb.environment().put("NAUTIK9_APP_VERSION", appVersion());
+            // Key (from the Android Keystore) that seals saved mail passwords; see VaultKey.
+            String vaultKey = VaultKey.hex(files);
+            if (vaultKey != null) pb.environment().put("NAUTIK9_VAULT_KEY", vaultKey);
             pb.redirectErrorStream(true);
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(new File(files, "server.log")));
             server = pb.start();
@@ -301,7 +304,7 @@ final class Engines {
                 "-m", model.getPath(),
                 "-a", LLM_ALIAS,
                 "--host", "127.0.0.1", "--port", String.valueOf(LLM_PORT),
-                "-c", "8192", "-ctk", "q8_0", "-ctv", "q8_0",
+                "-c", "4096", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0",
                 "-t", String.valueOf(LLM_THREADS), "-tb", String.valueOf(LLM_THREADS),
                 // Keep the system prompt and earlier turns in the KV cache between requests.
                 "--cache-reuse", "256",

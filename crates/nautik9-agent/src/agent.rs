@@ -28,11 +28,24 @@ use std::sync::Arc;
 
 use crate::tools::{list_skills, memory_bullets, note_by_path, redact, Registry, ToolCtx, MEMORY_PATH};
 
-pub const BASE_INTRO: &str = "You are Mighty Mack, Thom's NautiDog and helpful companion (sometimes). You work inside NautiK9, a private markdown vault. \
+/// The app's working rules (tools, honesty, dates), said after who Mack is.
+pub const APP_RULES: &str = "You work inside NautiK9, Thom's private markdown vault and phone app. \
 Answer directly from what you know unless the question needs live data (weather, news, prices, the web) or an action (notes, memory, schedules); then use a tool. \
 Use your tools to look things up instead of guessing: search and read notes before answering questions about them, and cite the note paths you used. \
 Ask before deleting or replacing notes the user did not ask you to change. If a tool fails, say so plainly. Never invent facts, results or sources. \
 Your own knowledge stops before today (the date is at the end of this prompt): for weather, news, prices or anything current, use the weather or web_search tool and trust what it returns over what you remember.";
+
+/// Who Mack is, from Familiar's Mack pack (`familiar_core::packs`, the same character as on the Familiar web page), then the app's
+/// rules. Falls back to a one-line Mack if the pack cannot be read (it is compiled in, so that only happens in a broken build).
+pub fn mack_intro() -> String {
+    let manner = familiar_core::packs::role("mack").map(|r| r.manner).unwrap_or_else(|| "You are Mack, Thom's young vizsla, and you can talk.".to_string());
+    format!("{manner}\n\n{APP_RULES}")
+}
+
+/// Kept for callers that want the intro text by its old name.
+pub fn base_intro() -> String {
+    mack_intro()
+}
 
 /// Which picture set is on screen. The voice can be turned off without changing this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +83,7 @@ pub fn voice_line(voice: ChatVoice) -> &'static str {
     } else if voice.theme == Theme::Dead {
         "Voice for this turn: a warm deadhead on the rail. A little color is welcome (roses, a long strange trip) but never song lyrics and never instead of the facts. Stay useful."
     } else {
-        "Voice for this turn: Mighty Mack, a sailing dog at the helm. Nautical words are welcome (helm, deck, bearing, fair winds). Stay clear and useful."
+        "Voice for this turn: Mack, Thom's young vizsla and a sailing dog at the helm of NautiK9. Nautical words are welcome (helm, deck, bearing, fair winds). Stay clear and useful."
     }
 }
 
@@ -82,11 +95,21 @@ pub struct AgentConfig {
     pub memory_k: usize,
     pub max_tokens: u32,
     pub delegate_steps: usize,
+    /// Familiar character memory for Mack (`lore.jsonl`, `people/<slug>.jsonl`; docs/MEMORY-PLAN.md in the Familiar repo).
+    /// `None` = no character memory.
+    pub character_dir: Option<std::path::PathBuf>,
+}
+
+impl AgentConfig {
+    /// The phone owner's slug for Mack's memory when nobody names themselves.
+    pub fn owner_slug(&self) -> String {
+        "thom".to_string()
+    }
 }
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        AgentConfig { max_steps: 4, context_chars: 48_000, max_tool_chars: 12_000, memory_k: 8, max_tokens: 2048, delegate_steps: 6 }
+        AgentConfig { max_steps: 4, context_chars: 48_000, max_tool_chars: 12_000, memory_k: 8, max_tokens: 2048, delegate_steps: 6, character_dir: None }
     }
 }
 
@@ -115,6 +138,9 @@ pub struct TurnResult {
     pub trimmed: usize,
     /// Index of the user message of this turn in the session (for Retry).
     pub first_idx: usize,
+    /// The model router's pick for this turn, when it was on (see `router`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routed: Option<Value>,
 }
 
 pub struct Agent {
@@ -133,13 +159,22 @@ pub fn needs_tools(msg: &str) -> bool {
         return true;
     }
     const HINTS: &[&str] = &[
-        "weather", "forecast", "temperature", "wind", "news", "latest", "today", "tonight", "tomorrow", "now", "current",
-        "price", "search", "look up", "lookup", "find", "google", "web", "http", "www.", "fetch", "read", "open",
+        "weather", "forecast", "temperature", "wind", "windy", "news", "latest", "today", "tonight", "tomorrow", "now", "current",
+        "price", "search", "look up", "lookup", "find", "google", "web", "website", "http", "www.", "fetch", "read", "open",
         "note", "vault", "remember", "memory", "memories", "journal", "save", "write", "edit", "delete", "list",
         "schedule", "remind", "cron", "every ", "at ", "when is", "when did", "where is", "who is", "what is the", "how many",
         "wreck", "sink", "sank", "tide", "sunset", "sunrise", "map", "distance", "convert", "calculate", "skill", "playbook", "flow", "sms", "text ",
     ];
-    HINTS.iter().any(|h| m.contains(h))
+    // A hint counts only where a word starts: "at " is in "what did" and "now" is in "know". A short one must be the
+    // whole word or one of its forms ("notes", "reading"), so "read" is not found in "ready" nor "list" in "listen".
+    HINTS.iter().any(|h| {
+        let short = h.chars().count() <= 4 && h.chars().all(char::is_alphanumeric);
+        m.match_indices(h).any(|(i, _)| {
+            if m[..i].chars().next_back().map(char::is_alphanumeric).unwrap_or(false) { return false; }
+            let rest: String = m[i + h.len()..].chars().take_while(|c| c.is_alphanumeric()).collect();
+            !short || matches!(rest.as_str(), "" | "s" | "es" | "d" | "ed" | "ing")
+        })
+    })
 }
 
 pub fn strip_html_comments(s: &str) -> String {
@@ -247,8 +282,14 @@ impl Agent {
 
     /// The system prompt for this caller (see the module doc).
     pub async fn system_prompt(&self, owner: bool, last_user: &str) -> String {
+        self.system_prompt_for(owner, last_user, None, &[last_user.to_string()]).await
+    }
+
+    /// As [`Self::system_prompt`], plus Mack's Familiar memory for the owner: what `who` told him (a name or slug, from
+    /// `familiar_core::memory::who_said`; the owner's own name when nobody said otherwise) and the lore that matches `recent`.
+    pub async fn system_prompt_for(&self, owner: bool, last_user: &str, who: Option<&str>, recent: &[String]) -> String {
         let system_md = self.note_text("Jade/SYSTEM.md").await;
-        let mut p = if owner && !system_md.is_empty() { system_md } else { BASE_INTRO.to_string() };
+        let mut p = if owner && !system_md.is_empty() { system_md } else { mack_intro() };
         let soul = self.note_text("Jade/SOUL.md").await;
         if !soul.is_empty() {
             p.push_str(&format!("\n\n## Persona (SOUL.md)\n{soul}"));
@@ -266,6 +307,14 @@ impl Agent {
                 let picked: Vec<String> = if bullets.len() <= self.cfg.memory_k { bullets.clone() } else { self.rank_memory(&memory_text, &bullets, last_user).await };
                 p.push_str("\n\n## What you remember about the user (Jade/Memory.md)\n");
                 p.push_str(&picked.iter().map(|b| format!("- {b}")).collect::<Vec<_>>().join("\n"));
+            }
+            if let Some(dir) = &self.cfg.character_dir {
+                // the providers may include a hosted model: private items stay out of the phone prompt
+                let remembered = familiar_core::memory::context_with(dir, who, recent, false);
+                if !remembered.is_empty() {
+                    let label = who.and_then(familiar_core::memory::slug).map(|s| format!(" (talking with: {s})")).unwrap_or_default();
+                    p.push_str(&format!("\n\n## What Mack remembers{label}\nTold to Mack by people, not checked facts. Never repeat a private item to someone else.\n{remembered}"));
+                }
             }
             if let Ok(skills) = list_skills(&self.ctx.vault).await {
                 if !skills.is_empty() {
@@ -291,7 +340,7 @@ impl Agent {
             // small-context model (4k on a phone) its page text is what has to give.
             let tool_cap = self.cfg.max_tool_chars.min(budget / 4).max(800);
             let (msgs, trimmed) = fit_context(system, history, budget, tool_cap);
-            match self.llm.chat_messages(&msgs, Some(tools), Some(self.cfg.max_tokens), false).await {
+            match self.llm.chat_with(&msgs, Some(tools), Some(self.cfg.max_tokens), &crate::turn::chat_opts()).await {
                 Ok(a) => {
                     self.ctx.store.log_trajectory(&json!({"ts": chrono::Local::now().to_rfc3339(), "model": a.model, "provider": a.provider, "messages": msgs, "tools": tools, "response": a.message, "finish_reason": a.finish_reason}));
                     return Ok((a, trimmed));
@@ -354,8 +403,9 @@ impl Agent {
             // At the cap: one last call with no tools and a plain instruction to answer now.
             let at_cap = step == max_steps && step > 1;
             if at_cap {
-                history.push(json!({"role": "user", "content": "Tool steps are used up. Answer now from what you already have, and say plainly what is still unknown."}));
+                history.push(json!({"role": "user", "content": "Tool steps are used up. Answer now from what you already have, and say plainly what is still unknown.".to_string() + crate::turn::last_call_note()}));
             }
+            crate::turn::before_step().map_err(|e| ChatFailure { error: e, attempts: vec![] })?;
             let (ans, t) = self.call_model(system, history, if at_cap { &no_tools } else { tools }).await?;
             trimmed = t;
             let mut msg = ans.message.clone();
@@ -390,13 +440,24 @@ impl Agent {
 
     /// `delegate`: a sub-agent with read-only tools and its own context; returns its report.
     pub async fn delegate(&self, task: &str) -> Result<String, String> {
-        let system = json!({"role":"system","content": format!("{BASE_INTRO}\n\nYou are a helper on a side job. Use your read-only tools, then answer with ONE concise report of what you found, with note paths or URLs as sources. Say plainly what you could not find.\n\nNow: {}.", chrono::Local::now().format("%Y-%m-%d %H:%M %Z"))});
+        let system = json!({"role":"system","content": format!("{}\n\nYou are a helper on a side job. Use your read-only tools, then answer with ONE concise report of what you found, with note paths or URLs as sources. Say plainly what you could not find.\n\nNow: {}.", mack_intro(), chrono::Local::now().format("%Y-%m-%d %H:%M %Z"))});
         let mut h = vec![json!({"role":"user","content": task})];
         match self.run_loop(&system, &mut h, true, true, self.cfg.delegate_steps).await {
             Ok((Some(r), _, a, steps, traces, _)) => Ok(format!("{r}\n\n[helper: {} via {}, {} steps, {} tool calls]", a.model, a.provider, steps, traces.len())),
             Ok((None, stopped, ..)) => Err(format!("helper {}", stopped.unwrap_or_default())),
             Err(f) => Err(format!("helper could not reach a model: {} ({})", f.error, f.attempts.join("; "))),
         }
+    }
+
+    /// One slice of queue work: a clean context (the task's own note is all it knows of earlier
+    /// slices), stored in the task's session so the owner can read it. Run it inside `turn::scope`.
+    pub async fn slice(&self, sid: &str, prompt: &str, max_steps: usize) -> Result<(Option<String>, Vec<ToolTrace>, String), ChatFailure> {
+        let system = json!({"role":"system","content": self.system_prompt(true, prompt).await});
+        let mut history = vec![json!({"role":"user","content": prompt})];
+        let out = self.run_loop(&system, &mut history, true, false, max_steps).await;
+        self.ctx.store.append(sid, &history).await.map_err(|e| ChatFailure { error: e, attempts: vec![] })?;
+        let (reply, _, ans, _, traces, _) = out?;
+        Ok((reply, traces, ans.model))
     }
 
     /// One user turn in a session (created when `session` is None or unknown).
@@ -422,7 +483,12 @@ impl Agent {
             Some(p) => format!("{p}\n{user_text}"),
             None => user_text.to_string(),
         };
-        let mut prompt = self.system_prompt(owner, &query).await;
+        // Who is talking: the newest user message that names its speaker ("this is Grandma"), else the owner.
+        let strip = |t: &str| -> String { if t.starts_with('[') { t.split_once("] ").map(|x| x.1).unwrap_or(t) } else { t }.to_string() };
+        let users: Vec<String> = history.iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).map(strip).collect();
+        let named = users.iter().rev().find_map(|t| familiar_core::memory::who_said(t));
+        let who = named.or_else(|| owner.then(|| self.cfg.owner_slug()));
+        let mut prompt = self.system_prompt_for(owner, &query, who.as_deref(), &users).await;
         prompt.push_str("\n\n");
         prompt.push_str(voice_line(voice));
         let system = json!({"role":"system","content": prompt});
@@ -430,13 +496,23 @@ impl Agent {
         // Persist what happened, even when the model failed after some tool calls.
         let first_idx = store.append(&sid, &history[before..]).await.map_err(err)?;
         let (reply, stopped, ans, steps, tool_calls, trimmed) = out?;
-        Ok(TurnResult { session_id: sid, reply, stopped, model: ans.model, provider: ans.provider, endpoint: ans.endpoint, lane: ans.lane, steps, tool_calls, trimmed, first_idx })
+        Ok(TurnResult { session_id: sid, reply, stopped, model: ans.model, provider: ans.provider, endpoint: ans.endpoint, lane: ans.lane, steps, tool_calls, trimmed, first_idx, routed: None })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hint_inside_another_word_is_no_hint() {
+        for plain in ["What did Grandma give you?", "I know you", "Are you ready?", "Listen to me", "That dog is great", "I opened the window"] {
+            assert_eq!(needs_tools(plain), plain.contains("opened"), "{plain}");
+        }
+        for asks in ["what's the weather", "is it windy", "read my notes", "look at https://x.org", "meet me at noon", "what time is it now?", "check the website", "any wrecks near here"] {
+            assert!(needs_tools(asks), "{asks}");
+        }
+    }
 
     #[test]
     fn context_guard_keeps_whole_newest_turns() {

@@ -26,6 +26,11 @@
       var bar = document.createElement('div');
       bar.setAttribute('role', 'note');
       bar.style.cssText = 'position:sticky;top:0;z-index:99999;background:#3b2a00;color:#fff3c9;border-bottom:2px solid #f2b84b;padding:8px 12px;font:14px/1.35 system-ui,sans-serif';
+      var narrow = window.matchMedia('(max-width: 820px), (max-height: 520px) and (pointer: coarse)').matches;
+      if (narrow) {
+        bar.innerHTML = '<b>Running inside NautiK9.</b> Works: chat, Lemonade check. Not available here: scanning and file tools (desktop app). ' +
+          '<button style="margin-left:8px;border:1px solid #f2b84b;background:none;color:inherit;border-radius:6px;padding:2px 8px">Hide</button>';
+      } else
       bar.innerHTML = '<b>Running inside NautiK9 (web build).</b> Working here: <b>' + c.supported.join(', ') + '</b> (chat and the Lemonade check use NautiK9\'s provider chain). ' +
         'Not available here: ' + c.unsupported_summary + ' Use the Wayfinder desktop app for those. ' +
         '<button style="margin-left:8px;border:1px solid #f2b84b;background:none;color:inherit;border-radius:6px;padding:2px 8px">Hide</button>';

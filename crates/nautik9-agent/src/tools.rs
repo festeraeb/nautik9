@@ -99,6 +99,9 @@ impl Registry {
             Arc::new(crate::schedule::ScheduleTool),
             Arc::new(crate::memory::EmbeddingsTool),
             Arc::new(crate::template::TemplateTool),
+            Arc::new(crate::queue::SchedTool),
+            Arc::new(crate::gantt::GanttTool),
+            Arc::new(crate::loci::VaultMapTool),
         ];
         Registry { tools }
     }
@@ -120,7 +123,9 @@ impl Registry {
     }
 
     pub fn allowed(&self, name: &str, owner: bool, read_only: bool) -> Option<Arc<dyn Tool>> {
-        self.get(name).filter(|t| (owner || !t.owner_only()) && (!read_only || t.read_only()))
+        // In a queue slice every tool goes through that task's permissions (see `turn`), whoever
+        // asks for it: the model, a playbook, a script or a Lisp program.
+        self.get(name).filter(|t| (owner || !t.owner_only()) && (!read_only || t.read_only())).map(crate::turn::guard)
     }
 }
 
@@ -338,7 +343,7 @@ impl Tool for Memory {
 
 // ── web ─────────────────────────────────────────────────────────────────────
 
-struct WebSearch;
+pub struct WebSearch;
 
 /// Where `web_search` looks, tried in order until one answers.
 #[derive(Clone, Debug, PartialEq)]
@@ -515,21 +520,30 @@ impl Tool for WebSearch {
         true
     }
     async fn call(&self, a: &Value, c: &ToolCtx) -> Result<String, String> {
+        self.run(a, &c.http, &c.search).await
+    }
+}
+
+impl WebSearch {
+    /// The tool without the agent context: only the web client and the search backends
+    /// (shared with the Familiar server).
+    pub async fn run(&self, a: &Value, http: &reqwest::Client, search: &[SearchBackend]) -> Result<String, String> {
+        let _ = search;
         if !nautik9_lemonade::is_online() {
             return Err(nautik9_lemonade::OFFLINE_MESSAGE.to_string());
         }
         let q = s(a, "query")?;
         let k = a["k"].as_u64().unwrap_or(6).clamp(1, 20) as usize;
-        if c.search.is_empty() {
+        if search.is_empty() {
             return Err("no web search backend is configured".into());
         }
         let read = a["read"].as_u64().unwrap_or(2).min(4) as usize;
         let mut tried = Vec::new();
-        for b in c.search.iter() {
-            match search_once(b, &c.http, q, k).await {
+        for b in search.iter() {
+            match search_once(b, &http, q, k).await {
                 Ok(text) => {
                     let mut out = format!("(results from {})\n{text}", b.label());
-                    out.push_str(&read_top_pages(&c.http, &text, read).await);
+                    out.push_str(&read_top_pages(&http, &text, read).await);
                     return Ok(out);
                 }
                 Err(e) => tried.push(format!("{}: {e}", b.label())),
@@ -607,6 +621,15 @@ impl Tool for Weather {
         true
     }
     async fn call(&self, a: &Value, c: &ToolCtx) -> Result<String, String> {
+        self.run(a, &c.http, &c.search).await
+    }
+}
+
+impl Weather {
+    /// The tool without the agent context: only the web client and the search backends
+    /// (shared with the Familiar server).
+    pub async fn run(&self, a: &Value, http: &reqwest::Client, search: &[SearchBackend]) -> Result<String, String> {
+        let _ = search;
         if !nautik9_lemonade::is_online() {
             return Err(nautik9_lemonade::OFFLINE_MESSAGE.to_string());
         }
@@ -620,7 +643,7 @@ impl Tool for Weather {
                 let mut parts = place.split(',').map(str::trim);
                 let head = parts.next().unwrap_or(place);
                 let hint: Vec<String> = parts.map(|p| p.to_lowercase()).collect();
-                let v: Value = c.http.get(&self.geocode_url).query(&[("name", head), ("count", "10"), ("format", "json")]).send().await.map_err(|e| format!("geocoding failed: {e}"))?.json().await.map_err(|e| format!("geocoding failed: {e}"))?;
+                let v: Value = http.get(&self.geocode_url).query(&[("name", head), ("count", "10"), ("format", "json")]).send().await.map_err(|e| format!("geocoding failed: {e}"))?.json().await.map_err(|e| format!("geocoding failed: {e}"))?;
                 let hits = v["results"].as_array().cloned().unwrap_or_default();
                 let fits = |r: &Value| hint.iter().all(|h| [&r["admin1"], &r["country"], &r["country_code"]].iter().any(|f| f.as_str().is_some_and(|f| f.to_lowercase().contains(h.as_str()))));
                 let r = hits.iter().find(|r| fits(r)).or_else(|| hits.first()).ok_or_else(|| format!("no place called `{place}` was found"))?;
@@ -628,8 +651,7 @@ impl Tool for Weather {
                 (r["latitude"].as_f64().ok_or("geocoder gave no latitude")?, r["longitude"].as_f64().ok_or("geocoder gave no longitude")?, label)
             }
         };
-        let resp = c
-            .http
+        let resp = http
             .get(&self.forecast_url)
             .query(&[
                 ("latitude", lat.to_string()),
@@ -677,7 +699,7 @@ impl Tool for Weather {
     }
 }
 
-struct WebFetch;
+pub struct WebFetch;
 #[async_trait]
 impl Tool for WebFetch {
     fn name(&self) -> &str {
@@ -696,12 +718,21 @@ impl Tool for WebFetch {
         true
     }
     async fn call(&self, a: &Value, c: &ToolCtx) -> Result<String, String> {
+        self.run(a, &c.http, &c.search).await
+    }
+}
+
+impl WebFetch {
+    /// The tool without the agent context: only the web client and the search backends
+    /// (shared with the Familiar server).
+    pub async fn run(&self, a: &Value, http: &reqwest::Client, search: &[SearchBackend]) -> Result<String, String> {
+        let _ = search;
         if !nautik9_lemonade::is_online() {
             return Err(nautik9_lemonade::OFFLINE_MESSAGE.to_string());
         }
         let url = s(a, "url")?;
         let max = a["max_chars"].as_u64().unwrap_or(12000).clamp(500, 100_000) as usize;
-        fetch_markdown(&c.http, url, max).await
+        fetch_markdown(&http, url, max).await
     }
 }
 
@@ -1163,5 +1194,42 @@ mod tests {
         assert_eq!(r.schema(false, false, &[]).as_array().unwrap().len(), 0);
         let ro: Vec<String> = r.schema(true, true, &[]).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
         assert!(ro.contains(&"read".to_string()) && !ro.contains(&"write".to_string()) && !ro.contains(&"http_request".to_string()));
+    }
+}
+
+
+/// The basic tools any character may use, without the agent's vault or store: web_search,
+/// weather and web_fetch. The Familiar server offers these to its characters (operator 2026-12-15).
+pub struct BasicTools {
+    pub http: reqwest::Client,
+    pub search: Vec<SearchBackend>,
+    weather: Weather,
+}
+
+impl BasicTools {
+    pub fn new(search: Vec<SearchBackend>) -> Self {
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(25)).user_agent("Mozilla/5.0 (compatible; NautiK9)").build().unwrap_or_default();
+        BasicTools { http, search: if search.is_empty() { vec![SearchBackend::DuckDuckGo] } else { search }, weather: Weather::open_meteo() }
+    }
+    fn get(&self, name: &str) -> Option<&dyn Tool> {
+        match name {
+            "web_search" => Some(&WebSearch),
+            "weather" => Some(&self.weather),
+            "web_fetch" => Some(&WebFetch),
+            _ => None,
+        }
+    }
+    /// OpenAI `tools` entries for the named tools this set knows (unknown names are skipped).
+    pub fn specs(&self, names: &[String]) -> Vec<Value> {
+        names.iter().filter_map(|n| self.get(n)).map(|t| json!({"type": "function", "function": {
+            "name": t.name(), "description": t.description(), "parameters": t.parameters()}})).collect()
+    }
+    pub async fn call(&self, name: &str, args: &Value) -> Result<String, String> {
+        match name {
+            "web_search" => WebSearch.run(args, &self.http, &self.search).await,
+            "weather" => self.weather.run(args, &self.http, &self.search).await,
+            "web_fetch" => WebFetch.run(args, &self.http, &self.search).await,
+            other => Err(format!("no tool named {other}")),
+        }
     }
 }

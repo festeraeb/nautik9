@@ -946,6 +946,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "familiar-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "fast-float2"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1740,6 +1749,7 @@ dependencies = [
  "axum",
  "boa_engine",
  "chrono",
+ "familiar-core",
  "futures-util",
  "libc",
  "nautik9-core",
@@ -1764,8 +1774,10 @@ dependencies = [
  "async-trait",
  "axum",
  "axum-server",
+ "base64 0.22.1",
  "chrono",
  "clap",
+ "futures-util",
  "http-body-util",
  "libc",
  "nautik9-agent",
@@ -1778,6 +1790,7 @@ dependencies = [
  "nexus-join",
  "rcgen",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

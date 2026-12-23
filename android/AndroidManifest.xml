@@ -12,6 +12,14 @@
     <uses-permission android:name="android.permission.READ_SMS" />
     <!-- Haptic pulse button. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Search and rescue alarm: wake for a moment each minute to ask home, stay awake while the siren
+         sounds, and show the stop button over the lock screen. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Voice to text (Voice.java) and in-chat Familiar audio/video capture. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- GPS button only: asked for the first time you press it. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -68,6 +76,16 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".AlarmTick"
+            android:exported="false" />
+        <activity
+            android:name=".AlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
         <!-- Yes / Not now on the Wireless debugging prompt (reached only through this app's PendingIntents). -->
         <receiver
             android:name=".DebugAnswer"
@@ -79,6 +97,10 @@
     </application>
 
     <queries>
+        <!-- Package visibility (Android 11+): needed to find the phone's speech recognition service. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <!-- Package visibility (Android 11+): lets the app tell whether Tailscale is installed. -->
         <package android:name="com.tailscale.ipn" />
         <intent>

@@ -98,6 +98,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/admin/debug/session", post(debug_session))
         .route("/api/admin/debug/off", post(debug_off))
         .route("/api/admin/debug/config", get(config_get).post(config_set))
+        .route("/api/admin/debug/logs", get(debug_logs))
+        .route("/api/admin/debug/diag", get(diag_get).post(diag_append))
         .route("/api/admin/selftest", get(selftest_get).post(selftest_request))
         .merge(device)
 }
@@ -174,7 +176,7 @@ async fn debug_off(State(st): State<AppState>) -> Json<Value> {
 }
 
 async fn config_get(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({"idle_minutes": idle_minutes(&st.admin.config_dir), "prompt_minutes": prompt_minutes(&st.admin.config_dir)}))
+    Json(json!({"idle_minutes": idle_minutes(&st.admin.config_dir), "prompt_minutes": prompt_minutes(&st.admin.config_dir), "auto_on": load_config(&st.admin.config_dir)["auto_on"] == true}))
 }
 
 async fn config_set(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
@@ -188,10 +190,15 @@ async fn config_set(State(st): State<AppState>, Json(b): Json<Value>) -> Respons
             }
         }
     }
+    match b.get("auto_on") {
+        None => {}
+        Some(Value::Bool(on)) => cur["auto_on"] = json!(on),
+        Some(_) => return fail(StatusCode::BAD_REQUEST, "auto_on must be true or false"),
+    }
     if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(CONFIG_FILE), serde_json::to_string_pretty(&cur).unwrap_or_default())) {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("could not save {CONFIG_FILE}: {e}"));
     }
-    Json(json!({"ok": true, "idle_minutes": idle_minutes(dir), "prompt_minutes": prompt_minutes(dir)})).into_response()
+    Json(json!({"ok": true, "idle_minutes": idle_minutes(dir), "prompt_minutes": prompt_minutes(dir), "auto_on": cur["auto_on"] == true})).into_response()
 }
 
 async fn device_state(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
@@ -203,6 +210,127 @@ async fn device_state(State(st): State<AppState>, Json(b): Json<Value>) -> Respo
         tokio::spawn(async move { announce(st2).await });
     }
     Json(json!({"ok": true, "idle_minutes": idle_minutes(&st.admin.config_dir), "prompt_minutes": prompt_minutes(&st.admin.config_dir)})).into_response()
+}
+
+/// A closed port: the Nexus cannot take an offer back, but it can point it at nothing.
+const NOWHERE: &str = "tcp:127.0.0.1:1";
+
+/// What the phone offers to devices on its Nexus: its own API while Remote care is on (so home can ask for
+/// Wireless debugging after a reboot, when that is off), and the adb port while Wireless debugging is on.
+/// The API still needs the token, and adb still needs a paired computer.
+fn offers(remote_care: bool, api_port: u16, device: &Map<String, Value>) -> [(u16, String); 3] {
+    let adb = device.get("adb_port").and_then(Value::as_u64).filter(|_| device.get("wireless_debugging") == Some(&json!(true)));
+    let to = |p: Option<u64>| p.map_or(NOWHERE.to_string(), |p| format!("tcp:127.0.0.1:{p}"));
+    [(8340, to(remote_care.then_some(u64::from(api_port)))), (5555, to(adb)),
+        // The older adb mode (`adb tcpip 5555`, until the next restart) goes on when Wi-Fi goes, Wireless debugging does not.
+        (5556, to(remote_care.then_some(5555)))]
+}
+
+/// Keeps the offers in place. At start the Nexus is not up yet, so an offer that failed is made again, and
+/// all are made again after the Nexus was down.
+pub fn spawn_offers(st: AppState) {
+    tokio::spawn(async move {
+        let mut made: [Option<String>; 3] = Default::default();
+        loop {
+            let device = st.admin.debug.lock().map(|d| d.device.clone()).unwrap_or_default();
+            let want = offers(st.admin.remote_care().enabled, st.admin.port, &device);
+            let had = made.clone();
+            made = tokio::task::spawn_blocking(move || {
+                if !crate::nexus_api::is_up() {
+                    return Default::default();
+                }
+                let mut now = had;
+                for (slot, (port, target)) in now.iter_mut().zip(want) {
+                    if slot.as_deref() != Some(target.as_str()) {
+                        // Nothing to take back when it was never offered.
+                        *slot = (target == NOWHERE && slot.is_none() || crate::nexus_api::expose_service(port, &target).is_ok()).then_some(target);
+                    }
+                }
+                now
+            })
+            .await
+            .unwrap_or_default();
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    });
+}
+
+/// Read-only tail of `server.log` or `llm.log` for off-network debugging over Nexus.
+/// Redacts any Bearer tokens before returning.
+async fn debug_logs(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let which = match q.get("file").map(String::as_str) {
+        Some("llm") => "llm.log",
+        _ => "server.log",
+    };
+    let max_lines = q.get("lines").and_then(|s| s.parse::<usize>().ok()).unwrap_or(150).clamp(1, 500);
+    let base = st.admin.config_dir.parent().unwrap_or(&st.admin.config_dir);
+    let path = base.join(which);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return fail(StatusCode::NOT_FOUND, format!("{which} not found"));
+    };
+    let mut lines: Vec<String> = raw
+        .lines()
+        .rev()
+        .take(max_lines)
+        .map(|l| {
+            if let Some(idx) = l.find("Bearer ") {
+                format!("{}Bearer [REDACTED]", &l[..idx])
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    lines.reverse();
+    Json(json!({"ok": true, "file": which, "count": lines.len(), "lines": lines})).into_response()
+}
+
+const DIAG_QUEUE_FILE: &str = "diag_queue.jsonl";
+const DIAG_MAX_ENTRIES: usize = 200;
+
+/// Offline store-and-forward diagnostic ring buffer: read queued events (and optionally clear with ?clear=1).
+async fn diag_get(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let path = st.admin.config_dir.join(DIAG_QUEUE_FILE);
+    let entries: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect();
+    if q.get("clear").map(String::as_str) == Some("1") {
+        let _ = std::fs::write(&path, "");
+    }
+    Json(json!({"ok": true, "count": entries.len(), "entries": entries}))
+}
+
+/// Append one diagnostic entry to the bounded offline ring buffer (`config/diag_queue.jsonl`).
+async fn diag_append(State(st): State<AppState>, Json(mut b): Json<Value>) -> Response {
+    if !b.is_object() {
+        return fail(StatusCode::BAD_REQUEST, "diagnostic entry must be a JSON object");
+    }
+    b["ts"] = json!(now_secs());
+    let path = st.admin.config_dir.join(DIAG_QUEUE_FILE);
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Ok(line) = serde_json::to_string(&b) {
+        lines.push(line);
+    }
+    if lines.len() > DIAG_MAX_ENTRIES {
+        let drop = lines.len() - DIAG_MAX_ENTRIES;
+        lines.drain(..drop);
+    }
+    if let Err(e) = std::fs::create_dir_all(&st.admin.config_dir).and_then(|_| std::fs::write(&path, lines.join("\n") + "\n")) {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("could not write diag queue: {e}"));
+    }
+    Json(json!({"ok": true, "queued": lines.len()})).into_response()
 }
 
 // ---- the self-test ----
@@ -350,6 +478,18 @@ mod tests {
 
     fn pending_kinds(st: &AppState) -> Vec<String> {
         st.admin.pending.lock().unwrap().iter().map(|a| a["kind"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn home_can_ask_while_wireless_debugging_is_off() {
+        let dev = |v: Value| v.as_object().cloned().unwrap();
+        let off = offers(true, 8340, &dev(json!({"wireless_debugging": false})));
+        assert_eq!(off, [(8340, "tcp:127.0.0.1:8340".to_string()), (5555, NOWHERE.to_string()), (5556, "tcp:127.0.0.1:5555".to_string())]);
+        let on = offers(true, 8340, &dev(json!({"wireless_debugging": true, "adb_port": 38213})));
+        assert_eq!(on[1].1, "tcp:127.0.0.1:38213");
+        let stale = offers(true, 8340, &dev(json!({"wireless_debugging": false, "adb_port": 38213})));
+        assert_eq!(stale[1].1, NOWHERE, "an old port is not offered");
+        assert!(offers(false, 8340, &dev(json!({}))).iter().all(|o| o.1 == NOWHERE), "Remote care off: nobody gets in");
     }
 
     #[tokio::test]

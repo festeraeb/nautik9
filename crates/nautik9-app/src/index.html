@@ -10,6 +10,7 @@
     <title>NautiK9 • Samsung Galaxy S25 Ultra Fleet Cockpit</title>
     <link rel="stylesheet" href="/static/notes-plus.css">
     <link rel="stylesheet" href="/static/themes.css">
+    <link rel="stylesheet" href="/static/jade-pages.css">
     <style>
         :root {
             --bg: #0a0e17;
@@ -894,7 +895,13 @@
             font-size: 0.74rem;
             color: var(--text-sub);
         }
-    </style>
+            /* Built-in apps (Wayfinder) on a phone: full screen under the status bar, with a Back bar. */
+        .n9-wf-bar { align-items: center; gap: 12px; padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left)); background: var(--bg-secondary, #101826); color: var(--text, #fff); font-weight: 600; }
+        .n9-wf-bar button { min-height: 44px; min-width: 88px; font-size: 1rem; }
+        body.n9-wf-open { overflow: hidden; }
+        body.n9-wf-open #n9WfBar { position: fixed; top: 0; left: 0; right: 0; z-index: 10001; display: flex !important; height: calc(60px + env(safe-area-inset-top)); box-sizing: border-box; }
+        body.n9-wf-open #n9WfFrame { position: fixed !important; top: calc(60px + env(safe-area-inset-top)); left: 0; right: 0; bottom: 0; z-index: 10000; width: 100% !important; height: calc(100vh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important; height: calc(100dvh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important; min-height: 0 !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
+</style>
 
     <!-- Voice, avatar talking state and mini apps (separate block) -->
     <style>
@@ -981,10 +988,14 @@
             <button class="tab-btn" onclick="switchTab('fleet', this)">🚀 Fleet Deck</button>
             <button class="tab-btn" onclick="switchTab('lemonade', this)">💬 Chat</button>
             <button class="tab-btn" onclick="switchTab('auto', this)">&#9881; Automations</button>
+            <button class="tab-btn" onclick="switchTab('queue', this)">&#9203; Queue<span id="jpQBadge"></span></button>
+            <button class="tab-btn" onclick="switchTab('plans', this)">&#128197; Plans</button>
+            <button class="tab-btn" onclick="switchTab('map', this)">&#128506; Map</button>
             <button class="tab-btn" onclick="switchTab('buzz', this)">&#128276; Buzz</button>
             <button class="tab-btn" id="tabMail" onclick="switchTab('mail', this)">&#9993; Mail<span id="mlBadge"></span></button>
             <button class="tab-btn" onclick="switchTab('board', this)">&#129309; Board</button>
             <button class="tab-btn" onclick="switchTab('godseye', this)">&#127757; God's Eye</button>
+            <button class="tab-btn" onclick="switchTab('servers', this)">&#128421; Servers</button>
             <button class="tab-btn" onclick="switchTab('apps', this)">&#129513; Apps</button>
             <button class="tab-btn" id="tabNexus" onclick="switchTab('nexus', this)">&#128279; Nexus</button>
             <button class="tab-btn" onclick="switchTab('settings', this)">&#127912; Settings</button>
@@ -1267,12 +1278,23 @@
     <!-- 6. Lemonade Symmetrical Chat Pane -->
     <section id="pane-lemonade" class="section-pane">
         <div class="card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap:wrap;gap:6px">
                 <span class="card-title">💬 Chat with Mack (agent: notes, memory, web, fleet tools)</span>
+                <button class="btn-primary" style="padding:4px 10px;font-size:0.75rem" onclick="toggleFamiliarMack()">🐕 Familiar Video</button>
                 <button class="btn-primary" style="padding:4px 10px;font-size:0.75rem" onclick="newChat()">New chat</button>
                 <label style="font-size:0.78rem;color:var(--text-sub);display:flex;align-items:center;gap:6px;">
                     <input type="checkbox" id="offlineToggle"> Offline endpoints only
                 </label>
+                <label style="font-size:0.78rem;color:var(--text-sub);display:flex;align-items:center;gap:6px;">
+                    <input type="checkbox" id="voiceReplyToggle" checked> 🔊 Voice replies
+                </label>
+            </div>
+            <div id="familiarMackBox" style="display:none;margin-bottom:10px;border-radius:12px;overflow:hidden;border:1px solid rgba(148,163,184,0.3);background:#0b1220;">
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;font-size:0.76rem;color:var(--text-sub);border-bottom:1px solid rgba(148,163,184,0.2);">
+                    <span>🐕 Live Familiar Mack (voice + animated video)</span>
+                    <button class="btn-primary" style="padding:2px 8px;font-size:0.72rem" onclick="toggleFamiliarMack(false)">Close</button>
+                </div>
+                <iframe id="familiarMackFrame" style="width:100%;height:380px;border:0;display:block;background:#0b1220;" allow="camera; microphone; autoplay; fullscreen"></iframe>
             </div>
             <div class="chat-stream" id="chatStream">
                 <div class="msg-bubble msg-mack">
@@ -1281,8 +1303,10 @@
             </div>
             <div class="input-group">
                 <input type="text" id="chatInput" placeholder="Ask Mack or query survey..." onkeydown="if(event.key==='Enter') doChat()">
+                <button class="btn-primary" id="chatTalkBtn" type="button" onclick="toggleChatTalk()" title="Tap to dictate (works offline)">🎤 Talk</button>
                 <button class="btn-primary" onclick="doChat()">Send</button>
             </div>
+            <div id="chatTalkNote" role="status" style="font-size:0.78rem;color:var(--text-sub);min-height:1.1em;"></div>
         </div>
     </section>
 
@@ -1350,11 +1374,11 @@
         </div>
     </section>
 
-    <!-- Mail: mailboxes on the CESARops mail server, through this server (mail_api.rs) -->
+    <!-- Mail: every mailbox on the CESARops mail server, through this server (mail_api.rs) -->
     <section id="pane-mail" class="section-pane">
         <div class="card" id="mlSetup" style="display:none">
-            <div class="card-header"><span class="card-title">&#9993; Add a mailbox</span></div>
-            <div style="font-size:0.8rem;color:var(--text-sub);margin-bottom:8px">Your address on the CESARops mail server and its password. The password stays on this phone, in the app's private folder.</div>
+            <div class="card-header"><span class="card-title">&#9993; Sign in to mail</span></div>
+            <div style="font-size:0.8rem;color:var(--text-sub);margin-bottom:8px">Sign in once with your own mailbox. The mail server shares all the other CESARops mailboxes with that login, so there is one password to type, not one per mailbox. It is sealed with a key held in the phone's Keystore and never shown again.</div>
             <div class="n9-set-row"><input id="mlAddEmail" type="email" autocomplete="username" autocapitalize="none" placeholder="you@cesarops.com" style="flex:1"></div>
             <div class="n9-set-row"><input id="mlAddPass" type="password" autocomplete="current-password" placeholder="Password" style="flex:1"></div>
             <div class="n9-set-row"><button class="btn-primary" id="mlAddBtn" onclick="mlAddAccount()">Sign in</button><button class="btn-mini" onclick="mlShowSetup(false)">Cancel</button></div>
@@ -1362,15 +1386,20 @@
         </div>
         <div class="card">
             <div class="card-header"><span class="card-title">&#9993; Mail</span><button class="btn-primary" style="padding:4px 10px;font-size:0.75rem" onclick="mlRefresh()">Refresh</button></div>
+            <div class="n9-set-row" id="mlViews">
+                <button class="btn-mini ml-view" data-view="all" onclick="mlSetView('all')">Inbox</button>
+                <button class="btn-mini ml-view" data-view="needs-reply" onclick="mlSetView('needs-reply')">Needs reply</button>
+                <button class="btn-mini ml-view" data-view="important" onclick="mlSetView('important')">Important</button>
+                <button class="btn-mini ml-view" data-view="spam" onclick="mlSetView('spam')">Spam</button>
+            </div>
             <div class="n9-set-row">
                 <select id="mlAccount" onchange="mlPickAccount()" aria-label="Mailbox" style="flex:1"></select>
-                <select id="mlFolder" onchange="mlRefresh()" aria-label="Folder"></select>
+                <select id="mlFolder" onchange="mlRefresh()" aria-label="Folder" style="display:none"></select>
             </div>
             <div class="n9-set-row">
                 <button class="btn-primary" onclick="mlCompose()">Write</button>
-                <button class="btn-mini" onclick="mlShowSetup(true)">Add mailbox</button>
-                <button class="btn-mini" id="mlRemoveBtn" onclick="mlRemoveAccount()">Remove this mailbox</button>
-                <label style="font-size:0.78rem;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mlNotify" onchange="mlSetNotify()"> Notify me of new mail</label>
+                <button class="btn-mini" onclick="mlShowSetup(true)">Sign in again</button>
+                <button class="btn-mini" id="mlRemoveBtn" onclick="mlRemoveAccount()">Sign out</button>
             </div>
             <div id="mlStatus" style="font-size:0.78rem;color:var(--text-sub);margin:6px 0"></div>
             <div id="mlList" style="font-size:0.85rem"></div>
@@ -1380,16 +1409,23 @@
             <div id="mlReadMeta" style="font-size:0.78rem;color:var(--text-sub);margin-bottom:8px"></div>
             <pre id="mlReadBody" style="white-space:pre-wrap;word-break:break-word;font:inherit;font-size:0.88rem;margin:0;max-height:55vh;overflow-y:auto"></pre>
             <div id="mlReadAtt" style="font-size:0.78rem;color:var(--text-sub);margin-top:8px"></div>
-            <div class="n9-set-row"><button class="btn-primary" onclick="mlReply()">Reply</button></div>
+            <div class="n9-set-row"><button class="btn-primary" onclick="mlReply()">Reply</button><button class="btn-mini" id="mlNotSpamBtn" onclick="mlFlag('not_spam')">Not spam</button><button class="btn-mini" id="mlSpamBtn" onclick="mlFlag('spam')">Mark as spam</button></div>
+            <div id="mlReadNote" style="font-size:0.78rem;color:var(--brass);margin-top:6px"></div>
         </div>
         <div class="card" id="mlWrite" style="display:none">
             <div class="card-header"><span class="card-title">Write</span><button class="btn-mini" onclick="mlCloseWrite()">Discard</button></div>
-            <div style="font-size:0.78rem;color:var(--text-sub);margin-bottom:6px">From <span id="mlFrom"></span></div>
+            <div class="n9-set-row" style="font-size:0.78rem;color:var(--text-sub)">From <select id="mlFrom" aria-label="Send from" style="flex:1"></select></div>
             <div class="n9-set-row"><input id="mlTo" type="text" inputmode="email" autocapitalize="none" placeholder="To (comma between addresses)" style="flex:1"></div>
             <div class="n9-set-row"><input id="mlSubject" type="text" placeholder="Subject" style="flex:1"></div>
             <div class="input-group"><textarea id="mlText" rows="8" placeholder="Message" style="flex:1"></textarea></div>
             <div class="n9-set-row"><button class="btn-primary" id="mlSendBtn" onclick="mlSend()">Send</button></div>
             <div id="mlSendNote" style="font-size:0.78rem;color:var(--brass);margin-top:6px"></div>
+        </div>
+        <div class="card" id="mlNotifyCard">
+            <div class="card-header"><span class="card-title">Notifications</span></div>
+            <label style="font-size:0.8rem;display:flex;align-items:center;gap:6px"><input type="checkbox" id="mlNotify" onchange="mlSetNotify()"> Notify me about mail</label>
+            <div style="font-size:0.74rem;color:var(--text-sub);margin:4px 0 8px">Per mailbox: only mail the sorter marked important or needing a reply (default), all new mail, or none. A notification shows the sender and subject, never the message text. The phone checks once a minute while the app is running and online (over Tailscale or the internet); when the phone is off, offline or the app was swiped away, the notification comes when it next checks.</div>
+            <div id="mlModes" style="font-size:0.82rem"></div>
         </div>
     </section>
 
@@ -1431,11 +1467,42 @@
             <p style="font-size:0.78rem;color:var(--text-sub);margin:6px 0">When this is on, and only while this tab is showing, the phone's position (latitude, longitude, altitude, accuracy, heading, speed and the time) is sent every few seconds, over Tailscale only, to the home track service, which keeps the latest few hundred fixes in memory and shows them on the globe. Nothing is saved on the phone except this switch. It is off until you turn it on.</p>
             <div id="geTrackStatus" style="font-size:0.8rem;color:var(--brass)"></div>
         </div>
+        <div class="card" id="ciCard">
+            <div class="card-header"><span class="card-title">&#128203; Check in to an incident</span></div>
+            <p style="font-size:0.78rem;color:var(--text-sub);margin:0 0 6px">Once this is set up, turning Track on (Follow me) checks this phone in to the incident on the Field Command Unit. While it follows, it sends the position every 30 seconds. Turning Track off checks it out. With no signal, the events wait on the phone and go out when the signal is back.</p>
+            <div id="ciStatus" style="font-size:0.85rem;font-weight:600;margin-bottom:8px">Loading...</div>
+            <div id="ciSetup">
+                <div class="input-group"><input type="text" id="ciLink" autocomplete="off" placeholder="Paste the check-in link (fcu://checkin?...)"></div>
+                <div class="input-group"><input type="text" id="ciCode" autocomplete="off" autocapitalize="characters" placeholder="or type the short code, like ABCD-2345"></div>
+                <div class="input-group"><input type="text" id="ciBase" autocomplete="off" placeholder="FCU site, e.g. https://example.org/team/"></div>
+                <div class="n9-set-row"><button class="btn-primary" id="ciEnrolBtn" onclick="ciEnrol()">Use this code</button></div>
+            </div>
+            <div class="input-group"><input type="text" id="ciPerson" placeholder="Your name on the roster"></div>
+            <div class="input-group"><input type="text" id="ciLabel" placeholder="Device name, e.g. Sam's phone"></div>
+            <div class="input-group"><input type="text" id="ciImei" inputmode="numeric" autocomplete="off" placeholder="IMEI (dial *#06#), optional"></div>
+            <div class="n9-set-row"><button class="btn-primary" id="ciSaveBtn" onclick="ciSave()">Save</button><button class="btn-mini" id="ciFlushBtn" onclick="ciFlush()">Send waiting now</button><button class="btn-mini" id="ciForgetBtn" onclick="ciForget()">Leave this incident</button></div>
+            <div id="ciMsg" style="font-size:0.8rem;color:var(--brass);margin-top:4px"></div>
+        </div>
         <div class="card">
             <div class="card-header"><span class="card-title" id="geViewTitle">Globe</span></div>
             <div id="geViewMsg" style="font-size:0.82rem;color:var(--rose);margin-bottom:6px"></div>
             <iframe id="geFrame" title="God's Eye globe" style="display:none;width:100%;height:62vh;min-height:360px;border:2px solid var(--border);border-radius:12px;background:#050b14" allow="fullscreen"></iframe>
             <p style="font-size:0.74rem;color:var(--text-sub);margin-top:6px">Aerial imagery from Esri World Imagery, drawn with CesiumJS. The stream is view-only. The full God's Eye app (many more layers) is at its own address, not inside this tab.</p>
+        </div>
+    </section>
+
+    <!-- Filled by static/jade-pages.js -->
+    <section id="pane-queue" class="section-pane"></section>
+    <section id="pane-plans" class="section-pane"></section>
+    <section id="pane-map" class="section-pane"></section>
+
+    <!-- Servers: one big button per machine's management controller (BMC), over the Nexus -->
+    <section id="pane-servers" class="section-pane">
+        <div class="card">
+            <div class="card-header"><span class="card-title">&#128421; Servers</span></div>
+            <p id="svNote" style="font-size:1.05rem;line-height:1.4;margin-bottom:14px">These go through the Nexus and the standby machine, so they work when the main machine or the website is down. Your browser will warn about the certificate; that's expected.</p>
+            <div id="svList" style="display:flex;flex-direction:column;gap:12px"></div>
+            <p id="svErr" style="font-size:0.95rem;color:#fca5a5;margin-top:10px"></p>
         </div>
     </section>
 
@@ -1446,6 +1513,7 @@
             <p style="font-size:0.8rem;color:var(--text-sub);margin-bottom:8px">Web apps that run inside NautiK9. Built-in apps are first-party and share this page's access; .xdc mini apps below are sandboxed with no network.</p>
             <div id="n9BuiltinList" style="font-size:0.85rem;color:var(--text-sub)">Loading...</div>
             <div id="n9WfNote" style="font-size:0.78rem;color:var(--text-sub);margin-top:6px"></div>
+            <div id="n9WfBar" class="n9-wf-bar" style="display:none"><button type="button" class="btn-primary" onclick="n9CloseBuiltin()" aria-label="Back to NautiK9">&#8592; Back</button><span id="n9WfTitle">Wayfinder</span></div>
             <iframe id="n9WfFrame" title="Wayfinder" sandbox="allow-scripts allow-same-origin allow-forms allow-modals" style="display:none;width:100%;height:70vh;min-height:420px;border:2px solid var(--border);border-radius:12px;margin-top:8px;background:#fff"></iframe>
         </div>
         <div class="card" id="n9AppsCard">
@@ -1482,6 +1550,10 @@
                 <select id="motionSel" onchange="N9T.setMotion(this.value)"><option value="auto">Follow the phone (respects reduce motion)</option><option value="off">Always still</option></select>
             </div>
             <div class="n9-set-row">
+                <label for="avatarStyleSel">Avatar</label>
+                <select id="avatarStyleSel" onchange="window.n9Avatar && n9Avatar.set(this.value)"><option value="pngtuber">Animated Mack (PNGtuber: breathes, leans, talks with the voice)</option><option value="still">Still photo</option></select>
+            </div>
+            <div class="n9-set-row">
                 <span>Chat voice:</span>
                 <button type="button" class="btn-primary" style="padding:4px 12px;font-size:0.8rem" onclick="N9T.togglePlain()" id="plainTalk2">Toggle plain talk</button>
                 <span id="voiceState"></span>
@@ -1515,6 +1587,7 @@
         <div class="card" id="rcCard">
             <div class="card-header"><span class="card-title">&#128295; Remote care</span></div>
             <div class="n9-set-row"><label><input type="checkbox" id="rcOn" onchange="rcSet(this.checked)"> Let the home fleet reach this phone over Tailscale</label><span id="rcMsg"></span></div>
+            <div class="n9-set-row"><label><input type="checkbox" id="rcAdb" onchange="rcAdbSet(this.checked)"> Keep Wireless debugging on at home (a restart switches it off)</label><span id="rcAdbMsg"></span></div>
             <div class="n9-set-row"><span id="rcAddr">Checking...</span></div>
             <div class="n9-set-row"><span id="rcVer"></span></div>
             <div class="n9-set-row"><button class="btn-primary" id="rcCopy" onclick="rcCopy()">Copy pairing line</button><span id="rcCopyMsg"></span></div>
@@ -1674,6 +1747,7 @@
         // The app reports the phone's connectivity; the server then skips remote endpoints and web
         // tools at once with a plain message. In a browser, navigator.onLine is the best we have.
         let netState = { online: true, transport: 'unknown', metered: false };
+        let lastNetPostKey = '', lastNetPostAt = 0, netPostInFlight = null;
         function applyNet(n) {
             if (!n || n.error) return;
             netState = n;
@@ -1686,9 +1760,16 @@
             updateNetNote();
             const body = { online: !!n.online };
             if (typeof n.tailscale === 'boolean') body.tailscale = n.tailscale;
-            const posted = fetch('/api/net', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+            const key = JSON.stringify(body), now = Date.now();
             if (typeof renderOfflineModel === 'function') renderOfflineModel();
-            return posted;
+            if (netPostInFlight && key === lastNetPostKey) return netPostInFlight;
+            if (key === lastNetPostKey && (now - lastNetPostAt) < 15000) return Promise.resolve();
+            lastNetPostKey = key;
+            lastNetPostAt = now;
+            netPostInFlight = fetch('/api/net', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: key })
+                .catch(() => {})
+                .finally(() => { netPostInFlight = null; });
+            return netPostInFlight;
         }
         // Home endpoints on the tailnet (100.64.0.0/10) need Tailscale on the phone; say so plainly.
         let providerUrls = [];
@@ -1734,7 +1815,7 @@
             }
             return false;
         }
-        const localDown = d => JSON.stringify(d && (d.attempts || d.message && d.message.draft_error) || '').match(/on-device[^"]*(refused|unreachable)/);
+        const localDown = d => JSON.stringify(d && (d.attempts || d.message && d.message.draft_error) || '').match(/on-device[^"]*(refused|unreachable|timed out|asleep)/);
         // A model request. Offline (or offline toggle): the on-device model is woken first. Online: the
         // chain runs as configured; if the on-device entry was asleep and nothing else answered, it is
         // woken and the request sent once more.
@@ -1782,9 +1863,68 @@
             if (tabId === 'apps' && window.n9AppsOpen) n9AppsOpen();
             if (tabId === 'nexus' && window.nxOpen) nxOpen();
             if (tabId === 'mail' && window.mlOpen) mlOpen();
+            if (tabId === 'servers') svOpen();
+            if (window.jpOpen) jpOpen(tabId);
             if (window.n9PollSet) n9PollSet(tabId);
             if (window.geTab) geTab(tabId);
             if (tabId === 'settings' && window.rcLoad) rcLoad();
+        }
+
+
+        // Servers tab: BMC buttons (list from /api/servers) and honest dots: green = the machine's own page
+        // answered this server through the Nexus just now; grey = unknown, with the reason below the list.
+        // A machine from servers.json with a plain address is timed from this page through its `probe`.
+        function n9OpenUrl(u) {
+            if (!/^https?:\/\//.test(u)) return false;
+            if (window.NautiK9Android && window.NautiK9Android.openUrl) return window.NautiK9Android.openUrl(u);
+            window.open(u, '_blank', 'noopener');
+            return true;
+        }
+        let svData = null;
+        async function svOpen() {
+            const box = document.getElementById('svList');
+            try {
+                svData = await (await fetch('/api/servers')).json();
+            } catch (e) { document.getElementById('svErr').innerText = 'Could not load the list.'; return; }
+            document.getElementById('svErr').innerText = svData.error ? 'Using the built-in list: ' + svData.error : '';
+            box.innerHTML = svData.machines.map((m, i) => `<div class="sv-row"><button type="button" class="btn-primary sv-btn" data-sv="${i}" onclick="svGo(${i}, 0)">
+                <span class="sv-dot" id="svDot${i}" title="unknown" style="display:inline-block;width:16px;height:16px;border-radius:50%;background:#6b7280;margin-right:12px;vertical-align:middle"></span><span class="sv-name" style="font-size:1.6rem;font-weight:700">${esc(m.name)}</span><br><span style="font-size:1.05rem">${esc(m.about)}</span></button>`
+                + (m.url2 ? `<button type="button" class="btn-primary sv-btn2" data-sv2="${i}" onclick="svGo(${i}, 1)" style="margin-top:6px;font-size:1rem;padding:10px 14px">${esc(m.name)}: older console</button>` : '') + `</div>`).join('');
+            box.querySelectorAll('.sv-btn').forEach(b => b.style.cssText += ';width:100%;text-align:left;padding:16px;min-height:76px;line-height:1.35');
+            svProbe();
+        }
+        async function svGo(i, alt) {
+            const m = svData && svData.machines[i], err = document.getElementById('svErr');
+            if (!m) return;
+            if (!m.mesh || alt) return void n9OpenUrl(alt ? m.url2 : m.url);
+            err.innerText = 'Opening ' + m.name + '...';
+            try {
+                const r = await (await fetch('/api/servers/' + encodeURIComponent(m.id) + '/open', { method: 'POST' })).json();
+                err.innerText = r.ok ? '' : m.name + ': ' + r.error;
+                if (r.ok && !n9OpenUrl(r.url)) err.innerText = 'No browser took the address.';
+            } catch (e) { err.innerText = m.name + ': ' + e; }
+        }
+        function svDot(i, ok, why) {
+            const d = document.getElementById('svDot' + i);
+            if (!d) return;
+            d.dataset.state = ok ? 'reachable' : 'unknown';
+            d.style.background = ok ? '#22c55e' : '#6b7280';
+            d.title = ok ? 'It answers' : 'unknown (' + why + ')';
+        }
+        async function svProbe() {
+            if (!svData) return;
+            const ms = svData.machines;
+            if (ms.some(m => m.mesh)) fetch('/api/servers/reach').then(r => r.json()).then(r => {
+                r.machines.forEach(x => svDot(ms.findIndex(m => m.id === x.id), x.ok, x.why));
+                const bad = r.machines.filter(x => !x.ok);
+                if (bad.length) document.getElementById('svErr').innerText = bad.map(x => x.id + ': ' + x.why).join('\n');
+            }).catch(() => {});
+            if (!svData.probe) return;
+            let ok = false;
+            const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 4000);
+            try { await fetch(svData.probe, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }); ok = true; } catch (e) { /* grey: down or no route, it cannot tell */ }
+            clearTimeout(t);
+            ms.forEach((m, i) => { if (!m.mesh) svDot(i, ok, 'no answer from the gate'); });
         }
 
         function selectTier(card, tierName, engine) {
@@ -2374,10 +2514,96 @@
             const stream = document.getElementById('chatStream');
             stream.innerHTML = '<div class="msg-bubble msg-mack">🐾 New chat.</div>';
         }
+        function toggleFamiliarMack(force) {
+            const box = document.getElementById('familiarMackBox');
+            const fr = document.getElementById('familiarMackFrame');
+            if (!box || !fr) return;
+            const show = typeof force === 'boolean' ? force : box.style.display === 'none';
+            box.style.display = show ? 'block' : 'none';
+            if (show && !fr.src) {
+                fr.src = 'https://cesarops.com/mack/?embed=1';
+            } else if (!show) {
+                fr.src = '';
+            }
+        }
+        // Bridge Familiar iframe TTS & Voice requests to native Android TextToSpeech / SpeechRecognizer.
+        window.addEventListener('message', function (ev) {
+            const d = ev.data;
+            if (!d || typeof d !== 'object') return;
+            const A = window.NautiK9Android;
+            if (d.type === 'n9-tts-speak' && A && A.ttsSpeak) {
+                window._n9FamTtsSrc = ev.source;
+                A.ttsSpeak(String(d.id || ''), String(d.text || ''), Number(d.rate || 1), Number(d.pitch || 1), String(d.lang || 'en-US'));
+            } else if (d.type === 'n9-tts-stop' && A && A.ttsStop) {
+                A.ttsStop();
+            } else if (d.type === 'n9-voice-start' && A && A.voiceStart) {
+                n9StopSpeaking();
+                window._n9FamVoiceSrc = ev.source;
+                window._n9FamVoiceId = String(d.id || '');
+                A.voiceStart('fam-voice-' + window._n9FamVoiceId, String(d.lang || navigator.language || 'en-US'));
+            } else if (d.type === 'n9-voice-stop' && A && A.voiceStop) {
+                A.voiceStop();
+            }
+        });
+        window.n9OnTts = function (ev) {
+            if (!ev) return;
+            if (ev.event === 'start') n9Talking(true);
+            else if (ev.event === 'done' || ev.event === 'error') n9Talking(false);
+            if (window._n9FamTtsSrc && ev.id && String(ev.id).startsWith('fam-')) {
+                try { window._n9FamTtsSrc.postMessage({ type: 'n9-tts-' + ev.event, id: ev.id, error: ev.error || null }, '*'); } catch (e) {}
+            }
+        };
+        let chatTalkOn = false;
+        const _origN9OnVoice = window.n9OnVoice;
+        window.n9OnVoice = function (r) {
+            if (r && r.id && String(r.id).startsWith('fam-voice-')) {
+                const fid = String(r.id).slice('fam-voice-'.length);
+                if (window._n9FamVoiceSrc) {
+                    try { window._n9FamVoiceSrc.postMessage({ type: 'n9-voice-result', id: fid, text: r.text || '', final: !!r.final, error: r.error || null }, '*'); } catch (e) {}
+                }
+                return;
+            }
+            if (r && r.id === 'chatTalk') {
+                const btn = document.getElementById('chatTalkBtn');
+                const inp = document.getElementById('chatInput');
+                if (inp && r.text) inp.value = r.text;
+                chatTalkSay(r.error ? 'Voice: ' + r.error : r.final ? (r.text && r.text.trim() ? '' : 'Voice: nothing was heard') : 'Listening, go ahead...');
+                if (r.final || r.error) {
+                    chatTalkOn = false;
+                    if (btn) { btn.innerText = '🎤 Talk'; btn.style.background = ''; }
+                    if (r.text && r.text.trim() && !r.error) doChat();
+                }
+                return;
+            }
+            if (typeof _origN9OnVoice === 'function') _origN9OnVoice(r);
+        };
+        function chatTalkSay(t) { const n = document.getElementById('chatTalkNote'); if (n) n.textContent = t; }
+        // Android gives the microphone only to the app on the screen: stop listening when we leave it.
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && chatTalkOn) { chatTalkOn = false; const b = document.getElementById('chatTalkBtn'); if (b) { b.innerText = '🎤 Talk'; b.style.background = ''; } chatTalkSay(''); try { window.NautiK9Android.voiceStop(); } catch (e) {} }
+        });
+        function toggleChatTalk() {
+            const btn = document.getElementById('chatTalkBtn');
+            const inp = document.getElementById('chatInput');
+            const A = window.NautiK9Android;
+            if (!A || !A.voiceStart) { if (inp) inp.focus(); return; }
+            if (chatTalkOn) {
+                chatTalkOn = false;
+                if (btn) { btn.innerText = '🎤 Talk'; btn.style.background = ''; }
+                try { A.voiceStop(); } catch (e) {}
+                return;
+            }
+            n9StopSpeaking();
+            chatTalkOn = true;
+            chatTalkSay('Opening the microphone...');
+            if (btn) { btn.innerText = '⏹ Stop'; btn.style.background = '#c62828'; }
+            if (inp) inp.focus();
+            A.voiceStart('chatTalk', navigator.language || 'en-US');
+        }
         // One agent reply with 👍 / 👎 / Retry (Retry answers the last user message again).
         function renderAgentReply(el, r) {
             const tools = (r.tool_calls || []).map(t => `${t.ok ? '✓' : '✗'} ${t.name}`).join('  ');
-            el.innerText = (r.reply || ('⚠ ' + r.stopped)) +
+            el.innerText = (window.n9RoutedText ? n9RoutedText(r.routed) : '') + (r.reply || ('⚠ ' + r.stopped)) +
                 (tools ? `\n\n🔧 ${tools}` : '') + `\n[${r.model} via ${r.provider}${r.lane ? ' (' + r.lane + ')' : ''} • ${r.steps} step(s)]`;
             document.querySelectorAll('.reply-actions').forEach(n => n.remove()); // Retry only on the latest reply
             const bar = document.createElement('div');
@@ -2433,7 +2659,19 @@
                         mackMsg.innerText = 'No offline model answered (' + res.status + '): ' + (data.error || res.statusText) + (data.attempts && data.attempts.length ? '\n' + data.attempts.join('\n') : '');
                         mackMsg.style.borderColor = 'var(--rose)';
                     } else {
-                        mackMsg.innerText = data.response + `\n\n[${data.model_used} • ${data.duration_ms}ms]`;
+                        const txt = data.response || '';
+                        mackMsg.innerText = txt + `\n\n[${data.model_used} • ${data.duration_ms}ms]`;
+                        if (txt) {
+                            const bar = document.createElement('div');
+                            bar.style.cssText = 'display:flex;gap:6px;margin-top:6px;';
+                            const b = document.createElement('button');
+                            b.className = 'btn-primary'; b.style.cssText = 'padding:2px 8px;font-size:0.75rem'; b.innerText = '🔊 Speak';
+                            b.onclick = () => n9Speak(txt);
+                            bar.appendChild(b);
+                            mackMsg.appendChild(bar);
+                            const vr = document.getElementById('voiceReplyToggle');
+                            if (vr && vr.checked) n9Speak(txt);
+                        }
                     }
                 } else {
                     const res = await modelFetch('/api/agent/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: p, session_id: chatSession, theme: voice.theme, plain: voice.plain }) }, say);
@@ -2568,6 +2806,9 @@
     </script>
     <script src="/static/notes-plus.js"></script>
     <script src="/static/nexus-panel.js"></script>
+    <script src="/static/voice.js"></script>
+    <script src="/static/model-search.js"></script>
+    <script src="/static/jade-pages.js"></script>
     <script>
         // ---- Nexus (nexus_api.rs + static/nexus-panel.js, shared with Jade) ----
         async function nxJson(url, init) {
@@ -2626,10 +2867,16 @@
         }
         function n9StopSpeaking() {
             if (n9Audio) { try { n9Audio.pause(); } catch (e) {} n9Audio = null; }
+            try { window.NautiK9Android && window.NautiK9Android.ttsStop && window.NautiK9Android.ttsStop(); } catch (e) {}
             try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch (e) {}
             n9Talking(false);
         }
         function n9BrowserSpeak(text, why) {
+            if (window.NautiK9Android && window.NautiK9Android.ttsSpeak) {
+                n9VoiceNote('On-device phone voice (offline Android TTS)');
+                window.NautiK9Android.ttsSpeak('chat-' + Date.now(), text, 1.0, 1.0, navigator.language || 'en-US');
+                return;
+            }
             if (!('speechSynthesis' in window)) { n9VoiceNote('No voice available: ' + why + '; this browser has no speechSynthesis'); return; }
             const u = new SpeechSynthesisUtterance(text);
             u.onstart = () => n9Talking(true);
@@ -2641,6 +2888,11 @@
             n9StopSpeaking();
             text = (text || '').trim().slice(0, 4000);
             if (!text) return;
+            const offline = document.getElementById('offlineToggle') && document.getElementById('offlineToggle').checked;
+            if (offline && window.NautiK9Android && window.NautiK9Android.ttsSpeak) {
+                n9BrowserSpeak(text, 'offline mode');
+                return;
+            }
             let why = '';
             try {
                 const res = await fetch('/api/agent/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
@@ -2671,6 +2923,8 @@
                     b.className = 'btn-primary'; b.style.cssText = 'padding:2px 8px;font-size:0.75rem'; b.innerText = '🔊 Speak';
                     b.onclick = () => n9Speak(said);
                     bar.appendChild(b);
+                    const vr = document.getElementById('voiceReplyToggle');
+                    if (vr && vr.checked) n9Speak(said);
                 }
             };
         })();
@@ -2755,61 +3009,101 @@
         }
 
         // ---- Mail tab (through this server; see mail_api.rs) ----
-        let mlAccounts = [], mlCurrent = null, mlOpenMsg = null;
+        let mlBoxes = [], mlHasLogin = false, mlOpenMsg = null, mlOpenAcct = '', mlView = 'all', mlCurrent = null;
         const mlEl = id => document.getElementById(id);
         const mlWhen = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+        const mlPost = (url, body) => bzJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         function mlNote(msg) { mlEl('mlStatus').innerText = msg || ''; }
         function mlShowSetup(on) { mlEl('mlSetup').style.display = on ? '' : 'none'; if (on) { mlEl('mlAddNote').innerText = ''; mlEl('mlAddEmail').focus(); } }
+        function mlSetView(v) {
+            mlView = v;
+            document.querySelectorAll('.ml-view').forEach(b => { b.style.background = b.dataset.view === v ? 'var(--brass)' : ''; b.style.color = b.dataset.view === v ? '#000' : ''; });
+            mlCloseReader(); mlEl('mlFolder').value = ''; mlRefresh();
+        }
+        function mlFlags(e) {
+            const chip = (t, c) => `<span style="font-size:0.66rem;padding:1px 6px;border-radius:8px;background:${c};color:#000;margin-right:4px;white-space:nowrap">${t}</span>`;
+            return (e.needs_reply ? chip('Reply needed', 'var(--brass)') : '') + (e.important ? chip('Important', '#e6b422') : '') +
+                (e.junk ? chip(e['class'] === 'phishing' ? 'Phishing' : 'Spam', 'var(--rose)') : '') +
+                (!e.junk && (e['class'] === 'marketing') ? chip('Marketing', '#8aa') : '');
+        }
         async function mlOpen() {
             const s = await bzJson('/api/mail/settings');
             if (s.error) { mlNote('Mail settings unavailable: ' + s.error); return; }
-            mlAccounts = s.accounts || [];
+            mlHasLogin = (s.accounts || []).length > 0;
+            mlBoxes = s.mailboxes || [];
             mlEl('mlNotify').checked = !!s.notify;
-            const sel = mlEl('mlAccount');
-            const keep = sel.value;
-            sel.innerHTML = mlAccounts.map(a => `<option value="${esc(a.email)}">${esc(a.email)}</option>`).join('');
-            if (mlAccounts.some(a => a.email === keep)) sel.value = keep;
-            mlEl('mlRemoveBtn').style.display = mlAccounts.length ? '' : 'none';
-            if (!mlAccounts.length) {
+            const sel = mlEl('mlAccount'), keep = sel.value;
+            sel.innerHTML = '<option value="">All mailboxes (' + mlBoxes.length + ')</option>' + mlBoxes.map(a => `<option value="${esc(a.email)}">${esc(a.email)}${a.shared ? '' : ' (you)'}</option>`).join('');
+            if (mlBoxes.some(a => a.email === keep)) sel.value = keep;
+            mlEl('mlFrom').innerHTML = mlBoxes.map(a => `<option value="${esc(a.email)}">${esc(a.email)}</option>`).join('');
+            mlEl('mlModes').innerHTML = mlBoxes.map(a => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0"><span style="overflow:hidden;text-overflow:ellipsis">${esc(a.email)}</span>` +
+                `<select onchange="mlSetMode('${esc(a.email)}', this.value)">${['important', 'all', 'none'].map(m => `<option value="${m}"${a.mode === m ? ' selected' : ''}>${m === 'important' ? 'important + reply' : m}</option>`).join('')}</select></div>`).join('');
+            mlEl('mlRemoveBtn').style.display = mlHasLogin ? '' : 'none';
+            mlEl('mlNotifyCard').style.display = mlHasLogin ? '' : 'none';
+            if (!mlHasLogin) {
                 mlShowSetup(true); mlEl('mlFolder').innerHTML = ''; mlEl('mlList').innerHTML = '';
-                mlNote('No mailbox on this phone yet. Add one above.');
+                mlNote('Not signed in yet. Sign in above with your own mailbox.');
                 return;
             }
-            mlRefresh();
+            mlSetView(mlView);
         }
-        function mlPickAccount() { mlEl('mlFolder').innerHTML = ''; mlCloseReader(); mlRefresh(); }
+        function mlPickAccount() { mlEl('mlFolder').innerHTML = ''; mlEl('mlFolder').value = ''; mlCloseReader(); mlRefresh(); }
+        function mlRow(e, showBox) {
+            return `<div class="ml-row" onclick="mlRead('${esc(e.account || mlEl('mlAccount').value)}','${esc(e.id)}')" style="padding:9px 4px;border-bottom:1px solid rgba(255,255,255,0.08);cursor:pointer">` +
+                `<div style="display:flex;justify-content:space-between;gap:8px"><span style="${e.unread ? 'font-weight:700' : 'opacity:0.85'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e.unread ? '&#9679; ' : ''}${esc(e.from || e.to || '')}</span><span style="font-size:0.72rem;color:var(--text-sub);white-space:nowrap">${esc(mlWhen(e.date))}</span></div>` +
+                `<div style="${e.unread ? 'font-weight:600' : ''}">${e.has_attachment ? '&#128206; ' : ''}${esc(e.subject)}</div>` +
+                `<div style="margin-top:2px">${mlFlags(e)}${showBox ? `<span style="font-size:0.7rem;color:var(--text-sub)">${esc(e.account || '')}</span>` : ''}</div>` +
+                `<div style="font-size:0.78rem;color:var(--text-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.preview || '')}</div></div>`;
+        }
         async function mlRefresh() {
-            const account = mlEl('mlAccount').value; if (!account) return;
-            const folder = mlEl('mlFolder').value || '';
+            if (!mlHasLogin) return;
+            const account = mlEl('mlAccount').value, folder = mlEl('mlFolder').value || '';
             mlNote('Loading…');
+            const names = { all: 'Inbox', 'needs-reply': 'needs a reply', important: 'important', spam: 'spam' };
+            if (!account) {
+                mlEl('mlFolder').style.display = 'none';
+                const d = await bzJson('/api/mail/unified?view=' + mlView + '&limit=50');
+                if (d.error) { mlNote(d.kind === 'offline' ? 'Offline: mail needs a network.' : 'Could not load mail: ' + d.error); return; }
+                mlCurrent = d;
+                mlNote(d.emails.length ? 'All ' + d.mailboxes + ' mailboxes: ' + names[mlView] + (mlView === 'spam' ? ' (hidden from the inbox; open one and press Not spam if it is wrong)' : '') : 'Nothing here (' + names[mlView] + ').' + (d.errors ? ' ' + d.errors + ' login(s) did not answer.' : ''));
+                mlEl('mlList').innerHTML = d.emails.map(e => mlRow(e, true)).join('');
+                mlBadge();
+                return;
+            }
+            mlEl('mlFolder').style.display = '';
             const d = await bzJson('/api/mail/list?account=' + encodeURIComponent(account) + '&mailbox=' + encodeURIComponent(folder));
             if (d.error) { mlNote(d.kind === 'offline' ? 'Offline: mail needs a network.' : 'Could not load mail: ' + d.error); return; }
             mlCurrent = d;
             mlEl('mlFolder').innerHTML = d.mailboxes.map(m => `<option value="${esc(m.id)}"${m.id === d.mailbox ? ' selected' : ''}>${esc(m.name)}${m.unread ? ' (' + m.unread + ')' : ''}</option>`).join('');
             mlNote(d.emails.length ? '' : 'This folder is empty.');
-            mlEl('mlList').innerHTML = d.emails.map(e =>
-                `<div class="ml-row" onclick="mlRead('${esc(e.id)}')" style="padding:9px 4px;border-bottom:1px solid rgba(255,255,255,0.08);cursor:pointer">` +
-                `<div style="display:flex;justify-content:space-between;gap:8px"><span style="${e.unread ? 'font-weight:700' : 'opacity:0.85'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${e.unread ? '&#9679; ' : ''}${esc(e.from || e.to || '')}</span><span style="font-size:0.72rem;color:var(--text-sub);white-space:nowrap">${esc(mlWhen(e.date))}</span></div>` +
-                `<div style="${e.unread ? 'font-weight:600' : ''}">${e.has_attachment ? '&#128206; ' : ''}${esc(e.subject)}</div>` +
-                `<div style="font-size:0.78rem;color:var(--text-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.preview || '')}</div></div>`).join('');
+            mlEl('mlList').innerHTML = d.emails.map(e => mlRow(Object.assign({ account }, e), false)).join('');
             mlBadge();
         }
-        async function mlRead(id) {
-            const account = mlEl('mlAccount').value;
+        async function mlRead(account, id) {
             const m = await bzJson('/api/mail/message?account=' + encodeURIComponent(account) + '&id=' + encodeURIComponent(id));
             if (m.error) { mlNote('Could not open the message: ' + m.error); return; }
-            mlOpenMsg = m;
+            mlOpenMsg = m; mlOpenAcct = account; m.id = id;
             mlEl('mlReadSubject').innerText = m.subject;
-            mlEl('mlReadMeta').innerText = 'From ' + m.from + '\nTo ' + m.to + (m.cc ? '\nCc ' + m.cc : '') + '\n' + mlWhen(m.date);
+            mlEl('mlReadMeta').innerText = 'In ' + account + '\nFrom ' + m.from + '\nTo ' + m.to + (m.cc ? '\nCc ' + m.cc : '') + '\n' + mlWhen(m.date) + (m.flags ? '\n' + m.flags : '');
             mlEl('mlReadBody').innerText = m.text || '(no text in this message)';
             mlEl('mlReadAtt').innerText = (m.attachments || []).length ? 'Attachments (not downloadable here yet): ' + m.attachments.map(a => a.name || 'unnamed').join(', ') : '';
+            mlEl('mlReadNote').innerText = '';
+            mlEl('mlNotSpamBtn').style.display = m.junk ? '' : 'none';
+            mlEl('mlSpamBtn').style.display = m.junk ? 'none' : '';
             mlEl('mlReader').style.display = '';
             mlEl('mlReader').scrollIntoView({ behavior: 'smooth', block: 'start' });
             mlRefresh();
         }
         function mlCloseReader() { mlEl('mlReader').style.display = 'none'; mlOpenMsg = null; }
-        function mlCompose(to, subject, text) {
-            mlEl('mlFrom').innerText = mlEl('mlAccount').value;
+        async function mlFlag(action) {
+            if (!mlOpenMsg) return;
+            const r = await mlPost('/api/mail/flag', { account: mlOpenAcct, id: mlOpenMsg.id, action });
+            if (r.error) { mlEl('mlReadNote').innerText = 'Could not do that: ' + r.error; return; }
+            mlCloseReader(); mlNote(action === 'not_spam' ? 'Moved back to the inbox. The sorter will learn from it and it will not be deleted.' : 'Filed as spam.'); mlRefresh();
+        }
+        function mlCompose(to, subject, text, from) {
+            const f = from || mlEl('mlAccount').value || (mlBoxes[0] || {}).email || '';
+            mlEl('mlFrom').value = f;
             mlEl('mlTo').value = to || ''; mlEl('mlSubject').value = subject || ''; mlEl('mlText').value = text || '';
             mlEl('mlSendNote').innerText = '';
             mlEl('mlWrite').style.display = '';
@@ -2820,35 +3114,37 @@
         function mlReply() {
             const m = mlOpenMsg; if (!m) return;
             const quoted = '\n\nOn ' + mlWhen(m.date) + ', ' + m.from + ' wrote:\n' + (m.text || '').split('\n').map(l => '> ' + l).join('\n');
-            mlCompose(m.reply_to || m.from, /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject, quoted);
+            // Reply from the mailbox the message arrived in.
+            mlCompose(m.reply_to || m.from, /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject, quoted, mlOpenAcct);
             mlEl('mlText').setSelectionRange(0, 0);
         }
         async function mlSend() {
             const btn = mlEl('mlSendBtn'); btn.disabled = true; mlEl('mlSendNote').innerText = 'Sending…';
-            const r = await bzJson('/api/mail/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ account: mlEl('mlAccount').value, to: mlEl('mlTo').value, subject: mlEl('mlSubject').value, text: mlEl('mlText').value }) });
+            const r = await mlPost('/api/mail/send', { account: mlEl('mlFrom').value, to: mlEl('mlTo').value, subject: mlEl('mlSubject').value, text: mlEl('mlText').value });
             btn.disabled = false;
             if (r.error) { mlEl('mlSendNote').innerText = 'Not sent: ' + r.error; return; }
-            mlCloseWrite(); mlNote('Sent from ' + r.from + '.'); mlRefresh();
+            mlCloseWrite(); mlNote(r.queued ? 'Queued from ' + r.from + ': the mail server sends it within a minute.' : 'Sent from ' + r.from + '.'); mlRefresh();
         }
         async function mlAddAccount() {
             const btn = mlEl('mlAddBtn'); btn.disabled = true; mlEl('mlAddNote').innerText = 'Checking with the mail server…';
-            const r = await bzJson('/api/mail/account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: mlEl('mlAddEmail').value.trim(), password: mlEl('mlAddPass').value }) });
+            const r = await mlPost('/api/mail/account', { email: mlEl('mlAddEmail').value.trim(), password: mlEl('mlAddPass').value });
             btn.disabled = false;
             if (r.error) { mlEl('mlAddNote').innerText = r.error; return; }
             mlEl('mlAddPass').value = ''; mlShowSetup(false);
-            await mlOpen(); mlEl('mlAccount').value = r.email; mlPickAccount();
+            await mlOpen();
         }
         async function mlRemoveAccount() {
-            const email = mlEl('mlAccount').value; if (!email) return;
-            if (!confirm('Remove ' + email + ' from this phone? The mail stays on the server.')) return;
-            const r = await bzJson('/api/mail/account/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
-            if (r.error) { mlNote('Could not remove it: ' + r.error); return; }
+            if (!confirm('Sign out of mail on this phone? Nothing is deleted on the server.')) return;
+            const s = await bzJson('/api/mail/settings');
+            for (const a of (s.accounts || [])) await mlPost('/api/mail/account/remove', { email: a.email });
             mlCloseReader(); mlOpen();
         }
         async function mlSetNotify() {
-            const r = await bzJson('/api/mail/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: mlEl('mlNotify').checked }) });
+            const r = await mlPost('/api/mail/notify', { on: mlEl('mlNotify').checked });
+            if (r.error) mlNote('Could not save that: ' + r.error);
+        }
+        async function mlSetMode(account, mode) {
+            const r = await mlPost('/api/mail/notify', { account, mode });
             if (r.error) mlNote('Could not save that: ' + r.error);
         }
         async function mlBadge() {
@@ -3044,7 +3340,7 @@
             geEl('geNumbers').innerHTML = row('WebGL2', c.webgl2 ? 'yes' : 'no') + row('Largest texture', c.maxTexture == null ? 'unknown' : c.maxTexture) + row('Graphics', c.renderer || 'hidden by the browser') +
                 row('Memory (reported)', c.memoryGb == null ? 'not reported' : c.memoryGb + ' GB') + row('CPU cores', c.cores == null ? 'not reported' : c.cores) +
                 row('Network', c.netType || 'not reported') + row('Data Saver', c.saveData ? 'on' : 'off') + row('Battery saver', c.powerSave == null ? 'not reported' : (c.powerSave ? 'on' : 'off')) +
-                row('Globe probe', !p ? 'not run yet' : (p.ok === false ? 'failed: ' + p.error : p.fps + ' fps (median ' + p.medianMs + ' ms, slowest 5% ' + p.p95Ms + ' ms, ' + p.frames + ' frames in ' + p.ms + ' ms)'));
+                row('Globe probe', !p ? 'not run yet' : (p.skipped ? 'skipped (hardware clears thresholds)' : (p.ok === false ? 'failed: ' + p.error : p.fps + ' fps (median ' + p.medianMs + ' ms, slowest 5% ' + p.p95Ms + ' ms, ' + p.frames + ' frames in ' + p.ms + ' ms)')));
         }
         function geRenderDecision() {
             const e = geEffectiveMode(); const label = e.mode === 'local' ? 'On this phone' : 'Home GPU stream';
@@ -3063,9 +3359,11 @@
             return new Promise(resolve => {
                 const base = geStatus && geStatus.globe_url; if (!base || !geStatus.track.ok) return resolve({ ok: false, error: 'the home globe server is not reachable' });
                 const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;bottom:0;left:0;width:320px;height:240px;opacity:0.01;pointer-events:none;border:0'; f.setAttribute('aria-hidden', 'true');
+                let loaded = false;
                 const done = r => { clearTimeout(t); window.removeEventListener('message', on); f.remove(); resolve(r); };
                 const on = ev => { if (ev.source === f.contentWindow && ev.data && ev.data.type === 'godseye-probe') done(ev.data); };
-                const t = setTimeout(() => done({ ok: false, error: 'no answer within 40 s (the globe library may still be downloading)' }), 40000);
+                f.onload = () => { loaded = true; };
+                const t = setTimeout(() => done(loaded ? { ok: true, skipped: true } : { ok: false, error: 'no answer within 10 s' }), 10000);
                 window.addEventListener('message', on);
                 f.src = base + '?probe=1&ms=' + encodeURIComponent(geSettings.thresholds.probe_ms); document.body.appendChild(f);
             });
@@ -3094,11 +3392,13 @@
         function geTrackLabel() { const on = geEl('geTrack').checked; geEl('geTrackLabel').innerText = on ? 'Tracking on (sending while this tab is open)' : 'Track off'; }
         function geTrackToggle(on) {
             try { localStorage.setItem('nautik9_ge_track', on ? '1' : '0'); } catch (e) {}
+            if (!on) ciStop();
             geTrackLabel(); geTrackSync();
         }
         function geBearing(a, b) { const r = x => x * Math.PI / 180, y = Math.sin(r(b.lon - a.lon)) * Math.cos(r(b.lat)), x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lon - a.lon)); return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360; }
         function geDist(a, b) { const r = x => x * Math.PI / 180, h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lon - a.lon) / 2) ** 2; return 12742000 * Math.asin(Math.sqrt(h)); }
         async function geSendFix(f) {
+            ciOnFix(f);
             if (!f || f.error) { geEl('geTrackStatus').innerText = 'No position: ' + ((f && f.error) || 'unknown'); return; }
             let heading = f.heading_deg, speed = f.speed_mps, derived = false;
             if (geLastFix && f.time_ms > geLastFix.time_ms) {
@@ -3128,11 +3428,80 @@
         }
         function geTab(tab) {
             geShown = tab === 'godseye';
-            if (geShown) { try { geEl('geTrack').checked = localStorage.getItem('nautik9_ge_track') === '1'; } catch (e) {} geTrackLabel(); geRun(false); }
+            if (geShown) { try { geEl('geTrack').checked = localStorage.getItem('nautik9_ge_track') === '1'; } catch (e) {} geTrackLabel(); geRun(false); ciLoad(); }
             else { const fr = geEl('geFrame'); fr.removeAttribute('src'); delete fr.dataset.src; fr.style.display = 'none'; }
             geTrackSync();
         }
         document.addEventListener('visibilitychange', () => { geTrackSync(); });
+
+        // ---- Check-in to an FCU incident (checkin_api.rs): Track on = in, a ping every interval while following, Track off = out ----
+        let ciSet = null, ciIn = false, ciLastPing = 0, ciFix = null;
+        const ciEl = id => document.getElementById(id);
+        async function ciLoad() { const s = await bzJson('/api/checkin/settings'); if (!s.error) ciSet = s; ciRender(); return ciSet; }
+        function ciRender() {
+            const st = ciEl('ciStatus'); if (!st) return;
+            if (!ciSet) { st.innerText = 'Check-in settings could not be read.'; return; }
+            const s = ciSet.state || {};
+            ciEl('ciSetup').style.display = ciSet.configured && !s.token_refused ? 'none' : 'block';
+            ciEl('ciForgetBtn').style.display = ciSet.configured ? '' : 'none';
+            if (!ciSet.configured) { st.innerText = 'Not set up. Paste the link or type the code the incident commander shows you.'; st.style.color = 'var(--text-sub)'; }
+            else {
+                let host = ''; try { host = new URL(ciSet.base).host + new URL(ciSet.base).pathname; } catch (e) {}
+                let line = 'Incident ' + ciSet.incident + ' on ' + host + '. ' + (ciIn ? 'Checked in.' : 'Turn Track on to check in.');
+                if (ciSet.queued) line += ' ' + ciSet.queued + ' waiting to send.';
+                if (s.token_refused) line = 'This check-in code is no longer valid. Ask the incident commander for a new one.';
+                else if (s.last_error && ciSet.queued) line += ' Last try: ' + s.last_error;
+                else if (s.last_sent_at) line += ' Last sent ' + new Date(s.last_sent_at).toLocaleTimeString() + '.';
+                st.innerText = line; st.style.color = s.token_refused ? 'var(--rose)' : (ciIn ? 'var(--brass)' : '');
+            }
+            if (document.activeElement !== ciEl('ciPerson')) ciEl('ciPerson').value = ciSet.person || '';
+            if (document.activeElement !== ciEl('ciLabel')) ciEl('ciLabel').value = ciSet.device_label || '';
+            ciEl('ciImei').placeholder = ciSet.imei_set ? 'IMEI saved (ends ' + ciSet.imei_tail + '). Type to replace.' : 'IMEI (dial *#06#), optional';
+            if (!ciEl('ciBase').value) ciEl('ciBase').value = ciSet.base || ciSet.default_base || '';
+        }
+        function ciBattery() { try { const b = bridgeCall('battery'); return b && typeof b.level === 'number' ? b.level : null; } catch (e) { return null; } }
+        async function ciSend(ev, f) {
+            if (!ciSet || !ciSet.configured) return;
+            const body = { event: ev };
+            const bat = ciBattery(); if (bat != null) body.battery = bat;
+            if (f && !f.error && f.lat != null) Object.assign(body, { lat: f.lat, lon: f.lon, accuracy_m: f.accuracy_m, heading: f.heading_deg, speed: f.speed_mps });
+            const j = await bzJson('/api/checkin/event', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            ciEl('ciMsg').innerText = j.error ? ('Check-in ' + ev + ' not queued: ' + j.error) : '';
+            await ciLoad();
+        }
+        // Called with every fix while Track is on and the tab is showing.
+        function ciOnFix(f) {
+            if (f && !f.error && f.lat != null) ciFix = f;
+            if (!ciSet || !ciSet.configured || (ciSet.state || {}).token_refused) return;
+            if (!ciIn) { ciIn = true; ciLastPing = Date.now(); ciSend('in', f); return; }
+            if (ciFix && Date.now() - ciLastPing >= (ciSet.interval_s || 30) * 1000) { ciLastPing = Date.now(); ciSend('ping', ciFix); }
+        }
+        function ciStop() { if (ciIn) { ciIn = false; ciSend('out', ciFix); } }
+        async function ciEnrol() {
+            const link = ciEl('ciLink').value.trim(), code = ciEl('ciCode').value.trim();
+            let j;
+            if (link) j = await bzJson('/api/checkin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link }) });
+            else if (code) j = await bzJson('/api/checkin/redeem', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, base: ciEl('ciBase').value.trim() }) });
+            else { ciEl('ciMsg').innerText = 'Paste the link or type the code first.'; return; }
+            ciEl('ciMsg').innerText = j.error ? ('Not set up: ' + j.error) : 'Set up. Turn Track on to check in.';
+            if (!j.error) { ciEl('ciLink').value = ''; ciEl('ciCode').value = ''; ciIn = false; }
+            await ciLoad();
+            if (!j.error && geEl('geTrack').checked && geTimer) geAskFix();
+        }
+        async function ciSave() {
+            const body = { person: ciEl('ciPerson').value, device_label: ciEl('ciLabel').value };
+            const im = ciEl('ciImei').value.trim(); if (im) body.imei = im;
+            const j = await bzJson('/api/checkin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (!j.error) ciEl('ciImei').value = '';
+            ciEl('ciMsg').innerText = j.error ? ('Not saved: ' + j.error) : 'Saved.'; ciLoad();
+        }
+        async function ciFlush() { const j = await bzJson('/api/checkin/flush', { method: 'POST' }); ciEl('ciMsg').innerText = j.error ? j.error : ('Sent ' + (j.sent || 0) + ', waiting ' + (j.queued || 0)); ciLoad(); }
+        async function ciForget() {
+            if (!confirm('Leave this incident? Anything not sent yet is dropped.')) return;
+            if (ciIn) { await ciSend('out', ciFix); ciIn = false; }
+            await bzJson('/api/checkin/forget', { method: 'POST' }); ciEl('ciMsg').innerText = 'Left the incident.'; ciLoad();
+        }
+        ciLoad();
         // Settings card
         async function geSettingsFill() {
             const s = await geLoadSettings(); if (!s) return;
@@ -3172,6 +3541,7 @@
             const s = await bzJson('/api/admin/remote_care');
             if (s.error) { rcEl('rcAddr').innerText = 'Not available: ' + s.error; return; }
             rcShow(s);
+            const d = await bzJson('/api/admin/debug/config'); if (!d.error) rcEl('rcAdb').checked = !!d.auto_on;
             const v = await bzJson('/api/admin/version');
             if (!v.error) rcEl('rcVer').innerText = 'Running: server ' + v.version + ', build ' + v.git + ', built ' + v.built + (v.app ? ', app ' + v.app : '');
         }
@@ -3180,6 +3550,10 @@
             const s = await bzJson('/api/admin/remote_care', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: on }) });
             if (s.error) { rcEl('rcMsg').innerText = 'Not saved: ' + s.error; rcEl('rcOn').checked = !on; return; }
             rcShow(s); rcEl('rcMsg').innerText = on ? 'On.' : 'Off.';
+        }
+        async function rcAdbSet(on) {
+            const s = await bzJson('/api/admin/debug/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_on: on }) });
+            rcEl('rcAdb').checked = s.error ? !on : !!s.auto_on; rcEl('rcAdbMsg').innerText = s.error ? 'Not saved: ' + s.error : on ? 'On.' : 'Off.';
         }
         async function rcCopy() {
             const host = rcHost(); if (!host) return;
@@ -3212,12 +3586,29 @@
                 });
             } catch (e) { box.innerText = 'Apps unavailable: ' + e; }
         }
+        function n9NarrowScreen() { return window.matchMedia('(max-width: 820px), (max-height: 520px) and (pointer: coarse)').matches; }
         function n9OpenBuiltin(a) {
             const f = document.getElementById('n9WfFrame');
-            f.src = a.url; f.style.display = 'block';
-            document.getElementById('n9WfNote').innerHTML = '<b>Works here:</b> ' + esc(a.works.join(', ')) + '. <b>Not available here:</b> ' + esc(a.not_available) + ' Its layout is made for a desktop window: on a phone, turn the phone sideways or <a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:var(--accent)">open it as a full page</a>.';
-            f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            f.src = a.url + (a.url.indexOf('?') < 0 ? '?v=0.13.1c' : ''); f.style.display = 'block';
+            document.getElementById('n9WfTitle').textContent = a.name;
+            document.getElementById('n9WfNote').innerHTML = '<b>Works here:</b> ' + esc(a.works.join(', ')) + '. <b>Not available here:</b> ' + esc(a.not_available);
+            if (n9NarrowScreen()) {
+                document.body.classList.add('n9-wf-open');
+                try { history.pushState({ n9wf: 1 }, ''); } catch (e) {}
+            } else {
+                document.getElementById('n9WfNote').innerHTML += ' <a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:var(--accent)">Open it as a full page</a>.';
+                f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
         }
+        function n9CloseBuiltin(fromPop) {
+            if (!document.body.classList.contains('n9-wf-open')) return;
+            document.body.classList.remove('n9-wf-open');
+            const f = document.getElementById('n9WfFrame'); f.style.display = 'none'; f.removeAttribute('src');
+            if (!fromPop) { try { if (history.state && history.state.n9wf) history.back(); } catch (e) {} }
+        }
+        window.addEventListener('popstate', () => n9CloseBuiltin(true));
     </script>
+    <script src="/static/pngtuber.js"></script>
+    <script>(function(){var s=document.getElementById("avatarStyleSel");if(s&&window.n9Avatar)s.value=n9Avatar.style();})();</script>
 </body>
 </html>

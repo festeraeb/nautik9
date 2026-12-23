@@ -67,6 +67,21 @@ await page.waitForTimeout(1500);
 const notes = await page.evaluate(async () => { const r = await fetch('/api/notes'); return { status: r.status, body: (await r.text()).slice(0, 200) }; });
 check('vault notes load', notes.status === 200, notes.body);
 
+// Mail tab: signed in once, every shared mailbox listed, unified inbox answers, flag buttons exist.
+await tab('mail');
+await page.waitForTimeout(3500);
+const mail = await page.evaluate(async () => {
+    const st = await (await fetch('/api/mail/settings')).json();
+    const un = await (await fetch('/api/mail/unified?view=all&limit=5')).json();
+    const sp = await (await fetch('/api/mail/unified?view=spam&limit=5')).json();
+    return { boxes: (st.mailboxes || []).length, logins: (st.accounts || []).length, sealed: st.sealed, unifiedOk: un.ok === true, spamOk: sp.ok === true,
+        select: document.getElementById('mlAccount').options.length, views: document.querySelectorAll('.ml-view').length, rows: document.querySelectorAll('#mlList .ml-row').length };
+});
+check('mail: one login, every mailbox listed (>= 20)', mail.logins === 1 && mail.boxes >= 20 && mail.select === mail.boxes + 1, JSON.stringify(mail));
+check('mail: unified inbox and spam view answer', mail.unifiedOk && mail.spamOk && mail.views === 4, JSON.stringify(mail));
+check('mail: saved password is sealed by the Keystore key', mail.sealed === true, String(mail.sealed));
+check('mail: notification mode per mailbox is shown', (await page.evaluate(() => document.querySelectorAll('#mlModes select').length)) === mail.boxes, '');
+
 await tab('fleet');
 await page.waitForTimeout(2500);
 const fleet = await page.evaluate(async () => (await fetch('/api/fleet/status')).status);
@@ -177,6 +192,30 @@ await page.waitForTimeout(2000);
 const nx = await page.evaluate(async () => ({ s: await (await fetch('/api/nexus/status')).json(), ui: document.getElementById('nexusPanel').innerText }));
 check('Nexus tab: SDK in the app', nx.s.sdk && nx.s.sdk.loaded, nx.s.sdk && (nx.s.sdk.path || nx.s.sdk.error));
 check('Nexus tab: state shown, peers only from the SDK', /Joined|Not joined|Invite ready|Joining/.test(nx.ui) && (nx.s.joined || (nx.s.peers || []).length === 0), `${nx.s.state}, ${(nx.s.peers || []).length} peers${nx.s.stale ? ', stale: ' + nx.s.stale_reason : ''}`);
+await tab('helm');
+
+// Servers tab: one big button per machine, the BMC addresses from servers.json (or the default), an
+// honest dot, and a bridge that opens the system browser. The press is intercepted (no browser opens).
+await tab('servers');
+await page.waitForTimeout(6000);
+const sv = await page.evaluate(async () => {
+    const api = await (await fetch('/api/servers')).json();
+    const opened = [];
+    const real = window.n9OpenUrl;
+    window.n9OpenUrl = u => { opened.push(u); return true; };
+    document.querySelectorAll('#svList .sv-btn, #svList .sv-btn2').forEach(b => b.click());
+    window.n9OpenUrl = real;
+    return { api, opened, names: [...document.querySelectorAll('#svList .sv-name')].map(e => e.innerText),
+        states: [...document.querySelectorAll('#svList .sv-dot')].map(e => e.dataset.state || 'unknown'),
+        bridge: !!(window.NautiK9Android && typeof window.NautiK9Android.openUrl === 'function'),
+        note: document.getElementById('svNote').innerText, fontPx: parseFloat(getComputedStyle(document.querySelector('#svList .sv-name')).fontSize) };
+});
+const want = sv.api.machines.flatMap(m => m.url2 ? [m.url, m.url2] : [m.url]);
+check('servers: a button per machine of the home', sv.names.length === sv.api.machines.length && sv.names.length > 0, sv.names.join());
+check('servers: each button opens its BMC address', JSON.stringify(sv.opened) === JSON.stringify(want) && want.every(u => /^https:\/\//.test(u)), sv.opened.join(' '));
+check('servers: Android bridge can open the system browser', sv.bridge, String(sv.bridge));
+check('servers: dots are reachable or unknown, never invented', sv.states.every(x => x === 'reachable' || x === 'unknown') && sv.states.length === sv.names.length, sv.states.join());
+check('servers: Tailscale line shown, text large', /Needs Tailscale/.test(sv.note) && sv.fontPx >= 20, `${sv.fontPx}px`);
 await tab('helm');
 
 check('no page errors', errors.length === 0, errors.join(' | '));

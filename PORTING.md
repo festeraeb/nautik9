@@ -1,6 +1,6 @@
 # Porting Jade Vault's intent to NautiK9
 
-NautiK9 follows the design of **Jade Vault** (MIT, lucky-edgelord/jade-vault; the port started from v2.16.1, agent work was checked against v2.20.0, and the changelog was read up to **v2.27.0**, released 2026-11-07, for the table below). It is a rewrite in Rust for a home-lab setup. No Jade source code is copied; Jade's README, SECURITY.md and docs were read for intent. Thanks to the Jade Vault authors.
+NautiK9 follows the design of **Jade Vault** (MIT, lucky-edgelord/jade-vault; the port started from v2.16.1, agent work was checked against v2.20.0, and the changelog was read up to **v2.29.0**, released 2026-11-23, for the table below). It is a rewrite in Rust for a home-lab setup. No Jade source code is copied; Jade's README, SECURITY.md and docs were read for intent. Thanks to the Jade Vault authors.
 
 ## Intent principles the port honours
 
@@ -67,12 +67,16 @@ NautiK9 follows the design of **Jade Vault** (MIT, lucky-edgelord/jade-vault; th
 | 2.20.0 | Rust core for the phone's network, notes and search | Already Rust throughout; nothing to port |
 | 2.21.0 | Jade Fleet client (shared vault on a broker, models behind it) | Not done. The nearest thing is the phone talking to a home NautiK9 server over Tailscale |
 | 2.22.0 | WebGPU, TensorFlow.js, ONNX and LiteRT tools, WebUSB on Android, offline xterm | Not done, not planned (browser ML runtimes; this port runs models through llama.cpp servers) |
-| 2.23.0 | Model router (a decision model picks which model answers) and `decide` | Not done. The provider chain is ordered fallback, not routed by question |
+| 2.23.0 | Model router (a decision model picks which model answers) and `decide` | Done: `router.rs`, card in Settings. `decide` (choice, yes/no, score) reads log probabilities, else the model's own guess, labelled so. The router is off until at least two models are listed; unsure, slow or failed picks go to the normal chain |
 | 2.23.1, 2.22.1 | Ratings in trajectory exports; settings kept in IndexedDB as well as localStorage; model-file checks | Ratings export: done. Settings: the theme and voice are kept in localStorage and on the server (`ui.json`), the server copy wins on a fresh browser. Model-file checks: not applicable |
-| 2.24.0 | Vault Loci: a pixel-art map of the vault that Jade walks (a built-in app, `vault_map` tool) | Not done. The Apps tab can host an `.xdc` app, but there is no map app and no `vault_map` tool |
+| 2.24.0 | Vault Loci: a pixel-art map of the vault that Jade walks (a built-in app, `vault_map` tool) | Done: `loci.rs`, Map tab. Same place names, own drawing. The room lives on the server, so `vault_map` works while the map is closed |
 | 2.25.0 | Knowledge graph with a Datalog reasoner and the `knowledge` tool | Done, see the row above |
-| 2.26.0 to 2.26.2 | Autonomous mode with a 3-tier scheduler and a Queue screen, Plans (Gantt), Jade Lisp | Not done. Schedules, flows and playbooks exist; there is no priority queue, no autonomous loop, no Gantt, no Lisp |
+| 2.26.0 to 2.26.2 | Autonomous mode with a 3-tier scheduler and a Queue screen, Plans (Gantt), Jade Lisp | Done: `queue.rs` (Queue tab, off until switched on; tools that reach out ask first; no phone notification for a waiting permission, only the badge), `gantt.rs` (Plans tab), `lisp.rs` (own interpreter; no `js/`, `tflite/`, `jade/flow`, `jade/shell`, `jade/notify`) |
 | 2.27.0 | OpenRouter provider and decisions through OpenRouter | Headers for any provider: done. Decision models: not done (no decision role) |
+| 2.28.1 | Decisions on Ollama Cloud (`/v1/systemone`, `clef` models), OpenRouter no longer a decision server, search in model lists | Search in model lists: done (`static/model-search.js`: a model dropdown with more than 8 entries opens a search box, words in any order, or use a typed name; tested in a browser). Decision server: not done (no decision role here, and no Ollama Cloud key on the fleet to test against) |
+| 2.29.0 | Jade is a PNGtuber by default (layered 2D body + expression frames, blink, breathe, nod, lean, mouth to voice); Config -> Avatar picks PNGtuber or Live2D | Intent done for Mack's single photo (`static/pngtuber.js`): breathing, occasional nod, lean toward the pointer, a jaw that follows the measured loudness of the server voice (Web Audio analyser) or the word boundaries of the browser voice, excited hop and concerned droop; Settings -> Avatar: Animated or Still; reduced motion means still. Not done: drawn expression frames (Mack has one photo, no frame set) and Live2D |
+
+Checked again 2026-12-23: 2.29.0 is still the newest (nothing pushed to jade-vault since 2026-11-23). The bug fixes in 2.17 to 2.29 were read against this code: the lost mini-app update (2.24.0) cannot happen here, because `nautik9-webxdc` takes the next number inside one database transaction behind one lock.
 
 ## Known gaps and honest caveats
 

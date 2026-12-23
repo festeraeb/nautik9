@@ -30,7 +30,7 @@ body { position: relative; }
 .sw-lakes { background: linear-gradient(#ffd18a 0 22%, #2398b0 22% 40%, #0b4d68 40% 70%, #020f18 70%); }
 .sw-dead { background: conic-gradient(from 20deg at 50% 50%, #ff4fa3, #ffe14a, #3dff9a, #4fd8ff, #8a5cff, #ff4fa3); }
 .n9-set-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; font-size: .88rem; color: var(--text-sub); }
-.n9-set-row select { background: var(--surface-elevated); color: var(--text-main); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+.n9-set-row select { max-width: 100%; min-width: 0; background: var(--surface-elevated); color: var(--text-main); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
 
 /* ---------- motion: off unless the user has not asked for reduced motion ---------- */
 .n9-hero-svg *, #n9-scene * { animation-play-state: paused; }

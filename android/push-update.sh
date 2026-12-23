@@ -17,7 +17,7 @@ host=$(tailscale ip -4 | head -1)
 sha=$(sha256sum "$apk" | cut -d' ' -f1)
 dir=$(mktemp -d)
 cp "$apk" "$dir/app.apk"
-(cd "$dir" && python3 -m http.server "$PORT" --bind "$host" >/dev/null 2>&1) &
+(cd "$dir" && exec python3 -m http.server "$PORT" --bind "$host" >/dev/null 2>&1) &   # exec: $! is the server itself, so the trap stops it
 srv=$!
 trap 'kill $srv 2>/dev/null; rm -rf "$dir"' EXIT
 sleep 1

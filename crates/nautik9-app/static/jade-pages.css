@@ -1,0 +1,23 @@
+.jp-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+.jp-row button, .jp-btn { padding: 8px 12px; min-height: 40px; border-radius: 8px; border: 1px solid var(--border-highlight); background: var(--accent-soft); color: var(--text-main); font-size: 0.85rem; cursor: pointer; }
+.jp-row button.jp-on { background: var(--accent); color: #04121f; font-weight: 700; }
+.jp-row button.jp-warn { border-color: var(--rose); }
+.jp input, .jp select, .jp textarea { min-height: 40px; box-sizing: border-box; padding: 6px 9px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.5); background: var(--surface); color: var(--text-main); font-size: 0.9rem; flex: 1 1 130px; min-width: 0; }
+.jp input[type=checkbox] { flex: 0 0 22px; min-height: 22px; }
+.jp textarea { width: 100%; min-height: 80px; }
+.jp label { display: flex; gap: 6px; align-items: center; font-size: 0.85rem; flex: 1 1 150px; }
+.jp-sub { font-size: 0.8rem; color: var(--text-sub); white-space: pre-wrap; overflow-wrap: anywhere; }
+.jp-task { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.jp-task[data-state=blocked] { border-left-color: var(--brass); }
+.jp-task[data-state=paused] { border-left-color: var(--text-sub); }
+.jp-task[data-state=failed] { border-left-color: var(--rose); }
+.jp-task[data-state=done] { border-left-color: var(--emerald); }
+.jp-err { color: #fca5a5; font-size: 0.88rem; min-height: 1.1em; overflow-wrap: anywhere; }
+.jp-scroll { overflow: auto; max-height: 65vh; border: 1px solid var(--border); border-radius: 8px; -webkit-overflow-scrolling: touch; }
+.jp-scroll svg { display: block; touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; }
+.jp-scroll .jp-bar { cursor: grab; touch-action: none; }
+#lcWrap { position: relative; }
+#lcCanvas { width: 100%; display: block; border-radius: 10px; touch-action: manipulation; image-rendering: auto; }
+#jpQBadge { background: var(--rose); color: #fff; border-radius: 9px; padding: 0 6px; margin-left: 5px; font-size: 0.72rem; }
+#jpQBadge:empty { display: none; }
+.jp pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; max-height: 320px; overflow: auto; margin: 6px 0 0; }

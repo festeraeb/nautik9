@@ -207,7 +207,7 @@ impl HostState {
                     return Err("jade.tool is off: the owner must set scripts.tools in agent.json".into());
                 }
                 let name = s("name")?;
-                if name == "script" || name == "delegate" {
+                if ["script", "lisp", "delegate"].contains(&name) {
                     return Err(format!("a script cannot call `{name}`"));
                 }
                 let t = self.agent.tools.allowed(name, true, false).ok_or_else(|| format!("no tool `{name}` is available"))?;
@@ -222,7 +222,8 @@ impl HostState {
                     msgs.push(json!({"role": "system", "content": sys}));
                 }
                 msgs.push(json!({"role": "user", "content": s("prompt")?}));
-                let ans = h.block_on(self.agent.llm.chat_messages(&msgs, None, Some(self.agent.cfg.max_tokens), false)).map_err(|f| format!("no model answered: {}", f.error))?;
+                crate::turn::before_step()?;
+                let ans = h.block_on(self.agent.llm.chat_with(&msgs, None, Some(self.agent.cfg.max_tokens), &crate::turn::chat_opts())).map_err(|f| format!("no model answered: {}", f.error))?;
                 Ok(json!(crate::agent::visible_text(ans.message["content"].as_str().unwrap_or(""))))
             }
             other => Err(format!("unknown host call `{other}`")),
@@ -296,7 +297,8 @@ pub async fn run_source(agent: &Arc<Agent>, cfg: &ScriptConfig, source: &str, ar
     let args = if args.is_null() { json!({}) } else { args };
     let (a, c, h) = (agent.clone(), cfg.clone(), tokio::runtime::Handle::current());
     let started = Instant::now();
-    let join = tokio::task::spawn_blocking(move || run_blocking(a, c, body, args, h));
+    let turn = crate::turn::current();
+    let join = tokio::task::spawn_blocking(move || crate::turn::sync_scope(turn, || run_blocking(a, c, body, args, h)));
     // The engine cannot be interrupted, so the caller stops waiting after the limit (plus slack).
     match tokio::time::timeout(Duration::from_secs(cfg.timeout_secs + 5), join).await {
         Ok(Ok(r)) => r,

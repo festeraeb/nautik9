@@ -20,7 +20,13 @@ static ASSETS: &[Asset] = &[
     ("themes.css", "text/css; charset=utf-8", include_bytes!("../static/themes.css")),
     ("themes.js", "text/javascript; charset=utf-8", include_bytes!("../static/themes.js")),
     ("nexus-panel.js", "text/javascript; charset=utf-8", include_bytes!("../static/nexus-panel.js")),
+    ("voice.js", "text/javascript; charset=utf-8", include_bytes!("../static/voice.js")),
+    ("model-search.js", "text/javascript; charset=utf-8", include_bytes!("../static/model-search.js")),
+    ("jade-pages.js", "text/javascript; charset=utf-8", include_bytes!("../static/jade-pages.js")),
+    ("jade-pages.css", "text/css; charset=utf-8", include_bytes!("../static/jade-pages.css")),
+    ("pngtuber.js", "text/javascript; charset=utf-8", include_bytes!("../static/pngtuber.js")),
     ("apps/wayfinder/index.html", "text/html; charset=utf-8", include_bytes!("../apps/wayfinder/index.html")),
+    ("apps/wayfinder/n9-mobile.css", "text/css; charset=utf-8", include_bytes!("../apps/wayfinder/n9-mobile.css")),
     ("apps/wayfinder/n9-shim.js", "text/javascript; charset=utf-8", include_bytes!("../apps/wayfinder/n9-shim.js")),
     ("apps/wayfinder/assets/index-BKQ3o2zA.js", "text/javascript; charset=utf-8", include_bytes!("../apps/wayfinder/assets/index-BKQ3o2zA.js")),
     ("apps/wayfinder/assets/index-koCH1vY3.css", "text/css; charset=utf-8", include_bytes!("../apps/wayfinder/assets/index-koCH1vY3.css")),
@@ -52,12 +58,18 @@ pub fn lookup(name: &str) -> Option<(&'static str, &'static [u8])> {
     ASSETS.iter().find(|a| a.0 == name).map(|a| (a.1, a.2))
 }
 
+/// Fonts never change. Scripts, styles and pages come with the app: kept for an hour, an updated app ran the old
+/// script (seen on the phone 2026-12-23, right after an install), so a fixed button looked unfixed.
+fn cache_rule(content_type: &str) -> &'static str {
+    if content_type.starts_with("font/") { "public, max-age=86400" } else { "no-cache" }
+}
+
 pub async fn serve(Path(name): Path<String>) -> Response {
     match lookup(&name) {
         Some((ct, body)) => (
             [
                 (header::CONTENT_TYPE, ct),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
+                (header::CACHE_CONTROL, cache_rule(ct)),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             body,
@@ -82,6 +94,13 @@ mod tests {
             assert!(lookup(&format!("katex/fonts/{f}")).is_some(), "missing font {f}");
         }
         assert!(!css.contains("http"), "stylesheet must not fetch anything remote");
+    }
+
+    #[test]
+    fn an_updated_app_never_runs_an_old_script() {
+        for a in ASSETS.iter().filter(|a| !a.1.starts_with("font/")) {
+            assert_eq!(cache_rule(a.1), "no-cache", "{}", a.0);
+        }
     }
 
     #[test]

@@ -136,6 +136,15 @@ fn sign_in(sdk: &Sdk, c: ffi::Client, max: Duration) -> (i32, Value) {
     (code, j)
 }
 
+/// A peer's tunnel IP (without the /32) from a cached status. The cache keeps the SDK's
+/// `hostname` as `name` (see `read`), so look under `name`; `hostname` too, for a raw list.
+pub fn peer_ip_in(status: &Value, hostname: &str) -> Option<String> {
+    status["peers"].as_array()?.iter()
+        .find(|p| p["name"] == hostname || p["hostname"] == hostname)
+        .and_then(|p| p["tunnel_ip"].as_str())
+        .map(|ip| ip.split('/').next().unwrap_or(ip).to_string())
+}
+
 /// Rules from ln_set_device_name, checked before the SDK sees the name.
 pub fn device_name_ok(name: &str) -> bool {
     !name.is_empty()
@@ -540,10 +549,19 @@ impl Nexus {
         }
     }
 
+    /// Publish a local TCP target (`"tcp:127.0.0.1:PORT"`) on this device's Nexus mesh IP:vport
+    /// so authorized mesh peers can reach it over BoringTun/WSS even on cellular data.
+    pub fn expose_service(&self, vport: u16, target: &str) -> Result<(), String> {
+        let sdk = self.sdk()?;
+        let st = self.0.st.lock().unwrap();
+        let Some(ClientPtr(c)) = &st.client else { return Err("not joined".into()) };
+        sdk.expose_service(*c, vport, target)
+    }
+
     /// The tunnel IP of a peer by hostname, from the last peer list.
     pub fn peer_ip(&self, hostname: &str) -> Option<String> {
         let st = self.0.st.lock().unwrap();
-        st.last.as_ref()?["peers"].as_array()?.iter().find(|p| p["hostname"] == hostname).and_then(|p| p["tunnel_ip"].as_str().map(str::to_string))
+        peer_ip_in(st.last.as_ref()?, hostname)
     }
 
     /// Read the SDK now and update the cached status.
@@ -708,6 +726,16 @@ impl Nexus {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn peer_ip_finds_a_peer_by_its_cached_name() {
+        let st = serde_json::json!({"peers": [
+            {"name": "xbox-one-x", "tunnel_ip": "10.99.0.7/32"},
+            {"name": "home-server", "tunnel_ip": "10.99.0.1/32"}]});
+        assert_eq!(super::peer_ip_in(&st, "home-server").as_deref(), Some("10.99.0.1"));
+        assert_eq!(super::peer_ip_in(&st, "c9"), None);
+    }
+
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {

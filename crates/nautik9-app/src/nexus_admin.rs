@@ -10,6 +10,10 @@
 //! The gate's address and bearer token are in `<config dir>/nexus/nexus-admin.json` (`{"url": "...", "token": "..."}`,
 //! mode 0600), written by the operator on the device that may administer. They are not in this repository, are
 //! never returned by any route, and without the file every route answers "not configured".
+//!
+//! The gate is reached over the Nexus first (peer and port in `home.rs`), so it needs no address on the home network
+//! and no public one. The file's `url` is used when this device is not on the Nexus. The bearer token is needed
+//! on both ways.
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
@@ -58,6 +62,19 @@ fn reply(status: StatusCode, v: Value) -> Response {
     (status, Json(v)).into_response()
 }
 
+/// The gate's base address: over the Nexus when it is up, else the one in the file. Chosen once for each
+/// request, so an accept or a revoke is never sent twice.
+fn pick(mesh: Result<String, String>, file: &str) -> String {
+    mesh.unwrap_or_else(|_| file.to_string())
+}
+
+async fn base(g: &Gate) -> String {
+    let mesh = tokio::task::spawn_blocking(|| crate::nexus_api::mesh_base(&crate::home::HOME.admission.0, crate::home::HOME.admission.1).map(|(b, _)| b))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    pick(mesh, &g.url)
+}
+
 async fn forward(req: reqwest::RequestBuilder, g: &Gate) -> Response {
     match req.bearer_auth(&g.token).send().await {
         Ok(r) => {
@@ -80,7 +97,8 @@ async fn forward(req: reqwest::RequestBuilder, g: &Gate) -> Response {
 
 async fn state() -> Response {
     let Some(g) = load() else { return reply(StatusCode::OK, json!({"ok": true, "configured": false})) };
-    forward(client().get(format!("{}/admin/state", g.url)), &g).await
+    let base = base(&g).await;
+    forward(client().get(format!("{base}/admin/state")), &g).await
 }
 
 async fn act(axum::extract::Path(op): axum::extract::Path<String>, body: Bytes) -> Response {
@@ -97,12 +115,19 @@ async fn act(axum::extract::Path(op): axum::extract::Path<String>, body: Bytes) 
         }
     }
     let out = Value::Object(out);
-    forward(client().post(format!("{}/admin/{}", g.url, op)).json(&out), &g).await
+    let base = base(&g).await;
+    forward(client().post(format!("{base}/admin/{op}")).json(&out), &g).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_nexus_is_used_first_and_the_file_when_it_is_down() {
+        assert_eq!(pick(Ok("http://127.0.0.1:4001".into()), "http://10.0.0.1:19794"), "http://127.0.0.1:4001");
+        assert_eq!(pick(Err("not on the Nexus".into()), "http://10.0.0.1:19794"), "http://10.0.0.1:19794");
+    }
 
     #[test]
     fn without_a_file_nothing_is_configured() {

@@ -87,6 +87,45 @@ fn resolve_route(route: &nautik9_lemonade::NexusRoute) -> Result<String, String>
     Ok(format!("http://127.0.0.1:{lp}{}", route.path.as_deref().unwrap_or("/v1")))
 }
 
+/// What fleet check-in needs from the mesh: this device's name and tunnel IP.
+pub(crate) struct MeshSelf {
+    pub device_name: Option<String>,
+    pub tunnel_ip: Option<String>,
+}
+
+/// `http://127.0.0.1:<port>` reaching `peer`:`port` over the mesh, and who this device is on it.
+/// Blocking (the SDK call): run it off the async threads.
+pub(crate) fn mesh_base(peer: &str, port: u16) -> Result<(String, MeshSelf), String> {
+    let n = NEXUS.get().ok_or("Nexus is not started")?;
+    let s = n.status();
+    if s["joined"] != true {
+        return Err("not on the Nexus".into());
+    }
+    if s["tunnel_up"] != true {
+        return Err("the Nexus is not connected right now".into());
+    }
+    let ip = n.peer_ip(peer).ok_or_else(|| format!("no Nexus peer named {peer}"))?;
+    let lp = n.egress(&ip, port)?;
+    let me = MeshSelf { device_name: s["device_name"].as_str().map(str::to_string), tunnel_ip: s["tunnel_ip"].as_str().map(str::to_string) };
+    Ok((format!("http://127.0.0.1:{lp}"), me))
+}
+
+/// Joined and connected right now. Blocking.
+pub(crate) fn is_up() -> bool {
+    NEXUS.get().is_some_and(|n| { let s = n.status(); s["joined"] == true && s["tunnel_up"] == true })
+}
+
+/// Publish a local loopback TCP service (`"tcp:127.0.0.1:PORT"`) on this device's Nexus mesh IP:vport.
+/// Blocking (SDK FFI call); run inside `spawn_blocking`.
+pub(crate) fn expose_service(vport: u16, target: &str) -> Result<(), String> {
+    let n = NEXUS.get().ok_or("Nexus is not started")?;
+    let s = n.status();
+    if s["joined"] != true || s["tunnel_up"] != true {
+        return Err("Nexus tunnel is not up".into());
+    }
+    n.expose_service(vport, target)
+}
+
 async fn blocking<F: FnOnce(Nexus) -> Response + Send + 'static>(f: F) -> Response {
     let n = match nexus() {
         Ok(n) => n,
@@ -156,11 +195,20 @@ async fn network(body: Bytes) -> Response {
     blocking(move |n| Json(json!({"ok": true, "event": n.network_changed(&what)})).into_response()).await
 }
 
+/// Until when the mesh stays up although the app is in the background (unix seconds).
+static AWAKE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The browser was sent to a page behind the mesh: the app leaves the screen, the mesh must not.
+pub(crate) fn keep_awake() {
+    AWAKE.store(chrono::Utc::now().timestamp() + 3600, std::sync::atomic::Ordering::Relaxed);
+}
+
 async fn lifecycle(body: Bytes) -> Response {
     let v: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
     let st = v["state"].as_str().unwrap_or("").to_string();
     blocking(move |n| {
         match st.as_str() {
+            "background" if AWAKE.load(std::sync::atomic::Ordering::Relaxed) > chrono::Utc::now().timestamp() => {}
             "background" => n.suspend(),
             "foreground" => n.resume(),
             _ => return fail(StatusCode::BAD_REQUEST, "state: background or foreground"),

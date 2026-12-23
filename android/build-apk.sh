@@ -13,11 +13,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 : "${LLAMA_SERVER:?set LLAMA_SERVER to an Android arm64 llama-server}"
-VERSION_NAME=${VERSION_NAME:-0.12.0}
+VERSION_NAME=${VERSION_NAME:-0.14.0}
 # DEBUGGABLE=1 (default for now): adb run-as and WebView DevTools over adb, for working on the
 # app live over wireless debugging. Set DEBUGGABLE=0 for a build you hand to someone else.
 DEBUGGABLE=${DEBUGGABLE:-1}
-VERSION_CODE=${VERSION_CODE:-57}
+VERSION_CODE=${VERSION_CODE:-60}
 NDK=$ANDROID_HOME/ndk/27.2.12479018
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 BT=$ANDROID_HOME/build-tools/35.0.0
@@ -25,6 +25,14 @@ JAR=$ANDROID_HOME/platforms/android-35/android.jar
 KEYDIR=$HOME/.config/nautik9-android
 KEYSTORE=${KEYSTORE:-$KEYDIR/release.jks}
 KSPASS=${KSPASS:-$KEYDIR/keystore.pass}
+
+# The home's names and ports (crates/nautik9-app/home.example.json shows the form). Without the real file the
+# alarm would listen to nobody, so placeholders must be asked for.
+if [ -z "${NAUTIK9_HOME_JSON:-}" ]; then
+    [ "${EXAMPLE_HOME:-0}" = 1 ] || { echo "set NAUTIK9_HOME_JSON to your home.json, or EXAMPLE_HOME=1 for a build with placeholders" >&2; exit 1; }
+    NAUTIK9_HOME_JSON=$root/crates/nautik9-app/home.example.json
+fi
+export NAUTIK9_HOME_JSON
 
 # 1. The server, cross-compiled for the phone
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TC/aarch64-linux-android29-clang
@@ -48,6 +56,9 @@ mkdir -p "$out/classes" "$out/dex" "$out/gen" "$out/native/lib/arm64-v8a"
     $([ "$DEBUGGABLE" = 1 ] && echo --debug-mode) -o "$out/base.apk"
 
 # 3. Java to dex
+mkdir -p "$out/gen/com/festeraeb/nautik9"
+python3 -c 'import json,sys; print("package com.festeraeb.nautik9;\nfinal class Home { static final String CASE_URL = " + json.dumps(json.load(open(sys.argv[1]))["alarm"]["case_url"]) + "; }")' \
+    "$NAUTIK9_HOME_JSON" > "$out/gen/com/festeraeb/nautik9/Home.java"
 javac -source 17 -target 17 -Xlint:-options -encoding UTF-8 -classpath "$JAR" -d "$out/classes" \
     $(find "$here/src" "$out/gen" -name '*.java')
 "$BT/d8" --release --min-api 29 --lib "$JAR" --output "$out/dex" $(find "$out/classes" -name '*.class')

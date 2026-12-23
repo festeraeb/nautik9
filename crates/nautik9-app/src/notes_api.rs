@@ -375,6 +375,7 @@ mod tests {
             sms_bridge: crate::SmsBridge::Adb,
             agent: crate::agent_api::build_agent(dir, &dir.join("vault.db"), lemonade, Default::default()),
             scheduler: None,
+            queue: None,
             admin: crate::admin_api::Admin::for_test(dir),
         }
     }

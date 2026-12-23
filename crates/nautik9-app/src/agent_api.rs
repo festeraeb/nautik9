@@ -74,6 +74,10 @@ use crate::AppState;
 /// Build the agent from the config dir. Errors are reported, never replaced by defaults
 /// (a malformed secrets.json or agent.json stops the agent, not the server).
 /// Read agent.json (missing = {}; malformed = error).
+pub fn script_config(config_dir: &std::path::Path) -> Result<nautik9_agent::script::ScriptConfig, String> {
+    nautik9_agent::script::ScriptConfig::from_json(&agent_conf(config_dir)?["scripts"])
+}
+
 fn agent_conf(config_dir: &std::path::Path) -> Result<Value, String> {
     match std::fs::read_to_string(config_dir.join("agent.json")) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("agent.json: {e}")),
@@ -136,6 +140,8 @@ pub fn build_agent(
         context_chars: num("context_chars", d.context_chars),
         max_tokens: num("max_tokens", d.max_tokens as usize) as u32,
         memory_k: num("memory_k", d.memory_k).clamp(1, 30),
+        // Mack's Familiar memory lives with the app's config (the phone's files/config): characters/mack/memory
+        character_dir: Some(config_dir.join("characters").join("mack").join("memory")),
         ..d
     };
     let http = reqwest::Client::builder()
@@ -166,6 +172,8 @@ pub fn build_agent(
         let mut extra = mcp.0;
         extra.push(Arc::new(PlaybookTool { agent: me.clone() }));
         extra.push(Arc::new(nautik9_agent::script::ScriptTool { agent: me.clone(), cfg: script_cfg.clone() }));
+        extra.push(Arc::new(nautik9_agent::lisp::LispTool { agent: me.clone(), cfg: script_cfg.clone() }));
+        extra.push(Arc::new(nautik9_agent::router::DecideTool { agent: me.clone() }));
         if sandbox_cfg.enabled {
             extra.push(Arc::new(nautik9_agent::sandbox::SandboxTool { cfg: sandbox_cfg.clone() }));
         }
@@ -287,7 +295,11 @@ pub async fn chat(State(st): State<AppState>, Json(p): Json<Value>) -> Response 
     let Some(msg) = p["message"].as_str().filter(|m| !m.trim().is_empty()) else {
         return bad(StatusCode::BAD_REQUEST, "missing `message`");
     };
-    turn_response(a.turn_with(p["session_id"].as_str(), msg, true, chat_voice(&p)).await)
+    // The queue steps aside while the owner chats, and for a while after the answer.
+    st.queue.iter().for_each(|q| q.touch());
+    let r = a.turn_routed(p["session_id"].as_str(), msg, chat_voice(&p)).await;
+    st.queue.iter().for_each(|q| q.touch());
+    turn_response(r)
 }
 
 fn chat_voice(p: &Value) -> ChatVoice {
@@ -395,7 +407,8 @@ pub async fn retry(State(st): State<AppState>, Path(id): Path<String>, body: Opt
         return bad(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     let voice = body.as_ref().map(|b| chat_voice(&b.0)).unwrap_or_default();
-    turn_response(a.turn_with(Some(&id), &text, true, voice).await)
+    st.queue.iter().for_each(|q| q.touch());
+    turn_response(a.turn_routed(Some(&id), &text, voice).await)
 }
 
 /// Stored chats as JSONL for fine-tuning: one line per session, OpenAI chat-with-tools

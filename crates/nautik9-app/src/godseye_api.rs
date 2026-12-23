@@ -11,6 +11,13 @@
 //! Which one is used is decided by the page from what the device measures (see index.html `geDecide`);
 //! the thresholds are run-time settings kept here, never constants in the page. A fix only ever goes
 //! to the tailnet address of the home machine; with Tailscale off the call fails with a plain message.
+//!
+//! Loopback relays (2026-11-30): the Android WebView may load plain HTTP only from 127.0.0.1
+//! (res/xml/network_security_config.xml), so an iframe pointed at the home machine's tailnet address
+//! was blocked before it loaded and the globe never appeared. The server now relays
+//! 127.0.0.1:8352 -> the globe/track service and 127.0.0.1:8353 -> the stream (plain TCP, so Cesium's
+//! absolute paths, the track polling and the noVNC websocket all pass unchanged). The page gets the
+//! loopback addresses only when it is itself opened on loopback; a remote-care viewer gets the direct ones.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -27,6 +34,67 @@ use crate::AppState;
 
 const TRACK_PORT: u16 = 4176;
 const STREAM_PORT: u16 = 6081;
+pub const GLOBE_RELAY_PORT: u16 = 8352;
+pub const STREAM_RELAY_PORT: u16 = 8353;
+static GLOBE_RELAY_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STREAM_RELAY_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `http://host:port[/...]` -> `host:port` (None for https, which the WebView loads directly).
+fn plain_http_target(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let hp = rest.split('/').next()?;
+    if hp.is_empty() { return None; }
+    Some(if hp.rsplit_once(':').map_or(false, |(_, p)| p.parse::<u16>().is_ok()) { hp.to_string() } else { format!("{hp}:80") })
+}
+
+/// Start the two loopback relays. Each connection looks up the current target, so a changed setting
+/// applies without a restart. A port already in use is reported and the page falls back to direct URLs.
+pub fn spawn_relays(fleet_url: String, config_dir: std::path::PathBuf) {
+    for (port, flag, pick) in [
+        (GLOBE_RELAY_PORT, &GLOBE_RELAY_UP, 0usize),
+        (STREAM_RELAY_PORT, &STREAM_RELAY_UP, 1usize),
+    ] {
+        let (fleet_url, config_dir) = (fleet_url.clone(), config_dir.clone());
+        tokio::spawn(async move {
+            let l = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(l) => l,
+                Err(e) => { eprintln!("God's Eye relay 127.0.0.1:{port} not started: {e}"); return; }
+            };
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            relay_loop(l, move || {
+                let s = load(&config_dir);
+                let url = if pick == 0 { s.track_url.or_else(|| derive_with_port(&fleet_url, TRACK_PORT)) } else { s.stream_url.or_else(|| derive_with_port(&fleet_url, STREAM_PORT)) };
+                url.as_deref().and_then(plain_http_target)
+            })
+            .await;
+        });
+    }
+}
+
+/// Accept on `l`; for each connection ask `target()` where to go now and copy bytes both ways.
+async fn relay_loop(l: tokio::net::TcpListener, target: impl Fn() -> Option<String> + Send + 'static) {
+    loop {
+        let Ok((mut inbound, _)) = l.accept().await else { continue };
+        let Some(t) = target() else { continue };
+        tokio::spawn(async move {
+            if let Ok(Ok(mut out)) = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(&t)).await {
+                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+            }
+        });
+    }
+}
+
+/// The address the page should load: the loopback relay when the page itself is on loopback, the relay
+/// is up and the target is plain HTTP; otherwise the direct address.
+fn page_url(direct: &str, relay_port: u16, up: &std::sync::atomic::AtomicBool, page_on_loopback: bool) -> String {
+    if page_on_loopback && up.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(rest) = direct.strip_prefix("http://") {
+            let path = rest.find('/').map(|i| &rest[i..]).unwrap_or("");
+            return format!("http://127.0.0.1:{relay_port}{path}");
+        }
+    }
+    direct.to_string()
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -80,9 +148,26 @@ fn token(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("godseye.token")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
+/// For a standard HTTPS fleet address (`https://cesarops.com/dash`), derive path-based routes
+/// (`https://cesarops.com/godseye`, `https://cesarops.com/godseye/stream`) instead of raw ports
+/// (`:4176` / `:6081`) that Cloudflare Tunnel does not expose. Plain HTTP or explicit-port fleet
+/// addresses keep the original `derive_with_port` behaviour.
+fn derive_godseye_url(fleet_url: &str, https_path: &str, fallback_port: u16) -> Option<String> {
+    if let Some(rest) = fleet_url.strip_prefix("https://") {
+        let host_port = rest.split('/').next().unwrap_or("");
+        if !host_port.is_empty() && !host_port.contains(':') {
+            return Some(format!("https://{host_port}{https_path}"));
+        }
+    }
+    derive_with_port(fleet_url, fallback_port)
+}
+
 fn urls(st: &AppState, dir: &Path) -> (Option<String>, Option<String>) {
     let s = load(dir);
-    (s.track_url.or_else(|| derive_with_port(&st.fleet_url, TRACK_PORT)), s.stream_url.or_else(|| derive_with_port(&st.fleet_url, STREAM_PORT)))
+    (
+        s.track_url.or_else(|| derive_godseye_url(&st.fleet_url, "/godseye", TRACK_PORT)),
+        s.stream_url.or_else(|| derive_godseye_url(&st.fleet_url, "/godseye/stream", STREAM_PORT)),
+    )
 }
 
 fn valid_url(u: &str) -> bool {
@@ -176,12 +261,33 @@ async fn one(name: &str, base: &Option<String>, path: &str) -> Value {
     }
 }
 
-async fn status(State(st): State<AppState>, Extension(rt): Extension<Runtime>) -> Json<Value> {
+async fn status(State(st): State<AppState>, Extension(rt): Extension<Runtime>, headers: axum::http::HeaderMap) -> Json<Value> {
     let (t, v) = urls(&st, &rt.config_dir);
     let target = load(&rt.config_dir).stream_target;
-    let (track, stream) = tokio::join!(one("track", &t, "/healthz"), one("stream", &v, "/vnc_lite.html"));
-    Json(json!({"track": track, "stream": stream, "globe_url": t.as_ref().map(|u| format!("{u}/globe")),
-                "stream_view_url": v.as_ref().map(|u| format!("{u}/vnc_lite.html?autoconnect=true&resize=scale&reconnect=true&view_only=true&path=websockify%3Ftoken%3D{target}"))}))
+    let track_probe = if t.as_deref().map_or(false, |u| u.ends_with("/godseye")) { "/api/phone-track" } else { "/healthz" };
+    let (track, stream) = tokio::join!(one("track", &t, track_probe), one("stream", &v, "/vnc_lite.html"));
+    let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let on_loopback = host.starts_with("127.0.0.1") || host.starts_with("localhost") || host.starts_with("[::1]");
+    let globe_url = t.as_ref().map(|u| {
+        let full = if u.ends_with("/godseye") { format!("{u}/") } else { format!("{u}/globe") };
+        page_url(&full, GLOBE_RELAY_PORT, &GLOBE_RELAY_UP, on_loopback)
+    });
+    let stream_view_url = v.as_ref().map(|u| {
+        let ws_path = if u.ends_with("/godseye/stream") {
+            "godseye/stream/websockify".to_string()
+        } else {
+            format!("websockify%3Ftoken%3D{target}")
+        };
+        page_url(
+            &format!("{u}/vnc_lite.html?autoconnect=true&resize=scale&reconnect=true&view_only=true&path={ws_path}"),
+            STREAM_RELAY_PORT,
+            &STREAM_RELAY_UP,
+            on_loopback,
+        )
+    });
+    Json(json!({"track": track, "stream": stream,
+                "globe_url": globe_url,
+                "stream_view_url": stream_view_url}))
 }
 
 async fn fix(State(st): State<AppState>, Extension(rt): Extension<Runtime>, Json(p): Json<Value>) -> Response {
@@ -333,5 +439,44 @@ mod tests {
         nautik9_lemonade::set_tailscale(true);
         drop(flags);
         assert!(st["track"]["kind"] == "no_tailscale" && st["stream"]["kind"] == "no_tailscale", "{st}");
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn plain_http_targets_only() {
+        assert_eq!(plain_http_target("http://100.64.0.7:4176/globe").as_deref(), Some("100.64.0.7:4176"));
+        assert_eq!(plain_http_target("http://home.lan/x").as_deref(), Some("home.lan:80"));
+        assert_eq!(plain_http_target("https://cesarops.com/godseye"), None);
+    }
+
+    #[test]
+    fn page_gets_the_relay_only_on_loopback_with_the_relay_up() {
+        let up = AtomicBool::new(true);
+        let down = AtomicBool::new(false);
+        let d = "http://100.64.0.7:4176/globe?follow=1";
+        assert_eq!(page_url(d, 8352, &up, true), "http://127.0.0.1:8352/globe?follow=1");
+        assert_eq!(page_url(d, 8352, &up, false), d, "a remote-care viewer gets the direct address");
+        assert_eq!(page_url(d, 8352, &down, true), d, "no relay, no rewrite");
+        assert_eq!(page_url("https://x/globe", 8352, &up, true), "https://x/globe", "https loads directly");
+    }
+
+    #[tokio::test]
+    async fn relay_carries_http_to_the_target() {
+        // a one-route target server, then the same relay loop on an ephemeral port
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let taddr = target.local_addr().unwrap();
+        let app = Router::new().route("/globe", get(|| async { "GLOBE_OK" }));
+        tokio::spawn(async move { axum::serve(target, app).await.unwrap() });
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let raddr = relay.local_addr().unwrap();
+        let t = format!("{taddr}");
+        tokio::spawn(relay_loop(relay, move || Some(t.clone())));
+        let body = reqwest::get(format!("http://{raddr}/globe")).await.unwrap().text().await.unwrap();
+        assert_eq!(body, "GLOBE_OK");
     }
 }

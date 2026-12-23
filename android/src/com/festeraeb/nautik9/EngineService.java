@@ -63,6 +63,7 @@ public class EngineService extends Service {
                 // MainActivity shows the error when it is open; the poll below retries nothing by itself.
             }
         }, "engines-start").start();
+        AlarmTick.arm(this);
         synchronized (this) {
             if (poller == null || !poller.isAlive()) {
                 poller = new Thread(this::pollLoop, "remote-care-poll");
@@ -98,6 +99,11 @@ public class EngineService extends Service {
                     getSystemService(NotificationManager.class).notify(1, notification(rc));
                 }
                 WirelessDebug.tick(this);
+                try {
+                    SarAlarm.apply(this, Engines.get(this).adminGet("/api/alarm/pending"));
+                } catch (RuntimeException ignored) {
+                    // the search alarm must never stop the loop, nor the loop the alarm
+                }
                 pollOnce();
                 try {
                     pollMail();
@@ -111,9 +117,11 @@ public class EngineService extends Service {
     }
 
     /**
-     * New-mail notices the server collected (GET /api/mail/notices, which also clears them): one
-     * phone notification per message, sender as the title and subject as the text. Tapping it opens
-     * the app. Nothing is fetched from the mail server here; the server's own checker does that.
+     * Mail notices the server collected (GET /api/mail/notices, which also clears them): one phone
+     * notification per message. The server only queues mail the sorter marked important or
+     * needs-reply (or everything, for a mailbox the owner set to "all"). The title is the sender's
+     * name and the text the subject: no body text is ever put in a notification. Tapping opens the
+     * Mail tab. Nothing is fetched from the mail server here; the server's own checker does that.
      */
     private void pollMail() throws Exception {
         String body = Engines.get(this).adminGet("/api/mail/notices");
@@ -121,18 +129,18 @@ public class EngineService extends Service {
         org.json.JSONArray notices = new org.json.JSONObject(body).optJSONArray("notices");
         if (notices == null || notices.length() == 0) return;
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(MAIL_CHANNEL, "New mail", NotificationManager.IMPORTANCE_DEFAULT));
+        nm.createNotificationChannel(new NotificationChannel(MAIL_CHANNEL, "Important mail", NotificationManager.IMPORTANCE_HIGH));
         PendingIntent open = PendingIntent.getActivity(this, 2, new Intent(this, MainActivity.class).putExtra("tab", "mail"), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         for (int k = 0; k < notices.length(); k++) {
             org.json.JSONObject n = notices.getJSONObject(k);
             String from = n.optString("from", "New mail");
             int lt = from.indexOf(" <");
             if (lt > 0) from = from.substring(0, lt);
+            String kind = n.optBoolean("needs_reply") ? "Reply needed" : (n.optBoolean("important") ? "Important" : "New mail");
             Notification note = new Notification.Builder(this, MAIL_CHANNEL)
                     .setContentTitle(from)
                     .setContentText(n.optString("subject", "(no subject)"))
-                    .setSubText(n.optString("account", ""))
-                    .setStyle(new Notification.BigTextStyle().bigText(n.optString("subject", "") + "\n" + n.optString("preview", "")))
+                    .setSubText(kind + " \u00b7 " + n.optString("account", ""))
                     .setSmallIcon(getApplicationInfo().icon)
                     .setContentIntent(open)
                     .setAutoCancel(true)
@@ -161,6 +169,12 @@ public class EngineService extends Service {
                         reportDone(this, id, false, kind + " failed: " + e);
                     }
                 }, "device-action").start();
+                continue;
+            }
+            if ("wake_model".equals(kind)) {
+                // The server's model chain found the on-device model asleep (home unreachable or busy).
+                Engines.get(this).ensureLlm();
+                reportDone(this, id, true, "starting the on-device model");
                 continue;
             }
             if (!"install_apk".equals(kind)) continue;

@@ -31,6 +31,19 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        web.setWebChromeClient(new android.webkit.WebChromeClient() {
+            @Override
+            public void onPermissionRequest(android.webkit.PermissionRequest request) {
+                Uri origin = request.getOrigin();
+                String host = origin != null ? origin.getHost() : "";
+                if ("127.0.0.1".equals(host) || "localhost".equals(host) || "cesarops.com".equals(host)) {
+                    runOnUiThread(() -> request.grant(request.getResources()));
+                } else {
+                    request.deny();
+                }
+            }
+        });
         bridge = new Bridge(this, Engines.get(this));
         bridge.attach(web);
         web.addJavascriptInterface(bridge, "NautiK9Android");
@@ -41,6 +54,10 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if (u.toString().startsWith(HOME + "/")) return false;
+                // Frames inside the page (the God's Eye globe and stream through the app's loopback relays)
+                // load in place; only a top-level link leaves for another app.
+                if (!req.isForMainFrame()) return false;
+                if ("127.0.0.1".equals(u.getHost()) && "http".equals(u.getScheme())) return false;
                 // Anything else (sms:, web links) goes to the phone's own apps, never into this WebView.
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, u));
@@ -55,6 +72,8 @@ public class MainActivity extends Activity {
 
         java.util.List<String> ask = new java.util.ArrayList<>();
         if (checkSelfPermission(android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) ask.add(android.Manifest.permission.READ_SMS);
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) ask.add(android.Manifest.permission.CAMERA);
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) ask.add(android.Manifest.permission.RECORD_AUDIO);
         // Android 13+: the "NautiK9 is running" notification needs this; the service runs either way.
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ask.add(android.Manifest.permission.POST_NOTIFICATIONS);
@@ -65,12 +84,16 @@ public class MainActivity extends Activity {
         start();
     }
 
+    private volatile String lastNetJson = "";
+
     /** Tell the page when the phone goes online or offline: window.n9OnNetwork({online, transport, metered}). */
     private void watchNetwork() {
         android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         netWatch = new android.net.ConnectivityManager.NetworkCallback() {
             private void push() {
                 String json = Bridge.networkJson(MainActivity.this);
+                if (json.equals(lastNetJson)) return;
+                lastNetJson = json;
                 runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.n9OnNetwork&&window.n9OnNetwork(" + json + ")", null); });
                 nexusNetwork(json);
             }
@@ -84,6 +107,8 @@ public class MainActivity extends Activity {
             vpnWatch = new android.net.ConnectivityManager.NetworkCallback() {
                 private void push() {
                     String json = Bridge.networkJson(MainActivity.this);
+                    if (json.equals(lastNetJson)) return;
+                    lastNetJson = json;
                     runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.n9OnNetwork&&window.n9OnNetwork(" + json + ")", null); });
                 }
                 @Override public void onAvailable(android.net.Network n) { push(); }
@@ -193,6 +218,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        if (code == 3) {
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (bridge != null) bridge.onVoicePermission(granted);
+            return;
+        }
         if (code == 2) {
             boolean granted = false;
             for (int r : results) granted |= r == PackageManager.PERMISSION_GRANTED;

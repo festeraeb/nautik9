@@ -38,6 +38,8 @@ final class Bridge {
 
     private WebView web;
     private boolean torchOn = false;
+    private Voice voice;
+    private String pendingVoiceId = null, pendingVoiceLang = null;
 
     Bridge(Context ctx, Engines engines) {
         this.ctx = ctx;
@@ -46,6 +48,63 @@ final class Bridge {
 
     void attach(WebView web) {
         this.web = web;
+        if (voice == null && ctx instanceof Activity) voice = new Voice((Activity) ctx);
+        if (voice != null) voice.attach(web);
+    }
+
+    /** True when the phone has a speech recognizer (on-device or the system speech service). */
+    @JavascriptInterface
+    public boolean voiceAvailable() {
+        return voice != null && voice.available();
+    }
+
+    /**
+     * Start dictation for the field named fieldId (any string the page chooses). Text arrives as
+     * window.n9OnVoice({id, text, final, on_device, error?}); partial text arrives with final=false.
+     * Asks for the microphone permission first if needed.
+     */
+    @JavascriptInterface
+    public void voiceStart(String fieldId, String lang) {
+        if (voice == null) return;
+        if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceId = fieldId; pendingVoiceLang = lang;
+            ((Activity) ctx).runOnUiThread(() -> ((Activity) ctx).requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, 3));
+            return;
+        }
+        voice.start(fieldId, lang);
+    }
+
+    /** Stop listening; the last words still arrive as the final result. */
+    @JavascriptInterface
+    public void voiceStop() {
+        if (voice != null) voice.stop();
+    }
+
+    /** True when Android's native on-device TextToSpeech engine is available. */
+    @JavascriptInterface
+    public boolean ttsAvailable() {
+        return voice != null && voice.ttsAvailable();
+    }
+
+    /** Speak text aloud using Android's native TextToSpeech (works 100% offline). */
+    @JavascriptInterface
+    public void ttsSpeak(String id, String text, float rate, float pitch, String lang) {
+        if (voice != null) voice.ttsSpeak(id, text, rate, pitch, lang);
+    }
+
+    /** Stop any in-progress native Android TextToSpeech playback. */
+    @JavascriptInterface
+    public void ttsStop() {
+        if (voice != null) voice.ttsStop();
+    }
+
+    /** Called by the activity when the microphone permission answer comes back. */
+    void onVoicePermission(boolean granted) {
+        String id = pendingVoiceId, lang = pendingVoiceLang;
+        pendingVoiceId = null; pendingVoiceLang = null;
+        if (id == null || voice == null) return;
+        if (granted) voice.start(id, lang);
+        else if (web != null) web.post(() -> web.evaluateJavascript("window.n9OnVoice&&window.n9OnVoice({id:" + JSONObject.quote(id) + ",text:'',final:true,error:'microphone permission was refused'})", null));
     }
 
     /** Vibrate with a pattern of on/off milliseconds ("60,40,60"). {"ok":true} or {"error":...}. */
@@ -214,6 +273,20 @@ final class Bridge {
         try {
             Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(to)));
             i.putExtra("sms_body", body);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean openUrl(String url) {
+        // The system browser, never this WebView: BMC consoles use self-signed certificates.
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) return false;
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(i);
             return true;
