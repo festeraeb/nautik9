@@ -1,12 +1,12 @@
 // Playwright check of the Settings > Remote care card against a running nautik9-app on the host.
 //   nautik9-app --config-dir CFG serve --bind 127.0.0.1 --port 18343 --sms-bridge app --allow-from loopback,tailnet
 //   PLAYWRIGHT_FROM=/path/to/package.json node crates/nautik9-app/tests/remote-care-ui.mjs CFG SHOTS_DIR
-// Expects a Tailscale address on the host (TAILNET_ADDR, default t440's 100.72.182.77). The token is never printed.
+// Expects a Tailscale address on the host (set TAILNET_ADDR to it). The token is never printed.
 import { createRequire } from 'module';
 import fs from 'fs';
 const require = createRequire(process.env.PLAYWRIGHT_FROM || import.meta.url);
 const { chromium } = require('playwright');
-const cfg = process.argv[2]; const TS = process.env.TAILNET_ADDR || '100.72.182.77'; const URL = 'http://127.0.0.1:18343';
+const cfg = process.argv[2]; const TS = process.env.TAILNET_ADDR || '100.64.0.9'; const URL = 'http://127.0.0.1:18343';
 const tok = fs.readFileSync(cfg + '/token', 'utf8').trim();
 const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
 const ctx = await b.newContext({ viewport: { width: 412, height: 915 } });

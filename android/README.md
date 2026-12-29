@@ -75,10 +75,10 @@ Settings > Remote care, off by default, saved as `files/config/remote_care.json`
 - **Pushing an update** from t440 (the phone needs the switch on and Tailscale up):
 
   ```bash
-  cd android/build && python3 -m http.server 8399 --bind 100.72.182.77 &   # serve the APK on the tailnet only
+  cd android/build && python3 -m http.server 8399 --bind 100.64.0.9 &   # serve the APK on the tailnet only
   curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-       -d "{\"url\": \"http://100.72.182.77:8399/nautik9-0.9.0.apk\", \"sha256\": \"$(sha256sum nautik9-0.9.0.apk | cut -d' ' -f1)\"}" \
-       http://100.72.127.73:8340/api/admin/update
+       -d "{\"url\": \"http://100.64.0.9:8399/nautik9-0.9.0.apk\", \"sha256\": \"$(sha256sum nautik9-0.9.0.apk | cut -d' ' -f1)\"}" \
+       http://100.64.0.8:8340/api/admin/update
   ```
 
   The phone downloads it (plain http only to loopback or a tailnet address, https anywhere,

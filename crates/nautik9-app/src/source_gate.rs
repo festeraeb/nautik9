@@ -121,9 +121,9 @@ mod tests {
             ("::1", Some(Class::Loopback)),
             ("::ffff:127.0.0.1", Some(Class::Loopback)),
             ("100.64.0.1", Some(Class::Tailnet)),
-            ("100.72.182.77", Some(Class::Tailnet)),
+            ("100.64.0.9", Some(Class::Tailnet)),
             ("100.127.255.254", Some(Class::Tailnet)),
-            ("::ffff:100.72.127.73", Some(Class::Tailnet)),
+            ("::ffff:100.64.0.8", Some(Class::Tailnet)),
             ("fd7a:115c:a1e0::1", Some(Class::Tailnet)),
             ("fd7a:115c:a1e0:ab12::99", Some(Class::Tailnet)),
             ("100.63.255.255", None),
@@ -151,17 +151,17 @@ mod tests {
     fn allow_list_and_remote_care_switch() {
         let g = gate(&[Class::Loopback], true);
         assert!(g.allows(ip("127.0.0.1"), "/api/status"));
-        assert!(!g.allows(ip("100.72.182.77"), "/api/status"), "tailnet not listed");
+        assert!(!g.allows(ip("100.64.0.9"), "/api/status"), "tailnet not listed");
         assert!(!g.allows(ip("192.168.4.20"), "/api/health"), "lan not listed, not even health");
 
         let g = gate(&[Class::Loopback, Class::Tailnet], false);
-        assert!(!g.allows(ip("100.72.182.77"), "/api/status"), "remote care off refuses tailnet");
-        assert!(g.allows(ip("100.72.182.77"), "/api/health"), "health answers the fleet with remote care off");
+        assert!(!g.allows(ip("100.64.0.9"), "/api/status"), "remote care off refuses tailnet");
+        assert!(g.allows(ip("100.64.0.9"), "/api/health"), "health answers the fleet with remote care off");
         assert!(!g.allows(ip("192.168.4.20"), "/api/status"));
         assert!(!g.allows(ip("8.8.8.8"), "/api/health"));
 
         let g = gate(&[Class::Loopback, Class::Tailnet], true);
-        assert!(g.allows(ip("100.72.182.77"), "/api/status"));
+        assert!(g.allows(ip("100.64.0.9"), "/api/status"));
         assert!(g.allows(ip("fd7a:115c:a1e0::5"), "/"));
         assert!(!g.allows(ip("10.0.0.2"), "/api/status"), "Wi-Fi stays out with remote care on");
 
@@ -199,13 +199,13 @@ mod tests {
         assert_eq!(through_router(d.path(), "192.168.4.20", "/api/health", None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(through_router(d.path(), "192.168.4.20", "/", None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(through_router(d.path(), "8.8.8.8", "/api/health", None).await.0, StatusCode::FORBIDDEN);
-        let (s, body) = through_router(d.path(), "100.72.182.77", "/api/net", tok).await;
+        let (s, body) = through_router(d.path(), "100.64.0.9", "/api/net", tok).await;
         assert_eq!((s, body.len()), (StatusCode::FORBIDDEN, 0), "remote care off: tailnet refused");
-        assert_eq!(through_router(d.path(), "100.72.182.77", "/api/health", None).await.0, StatusCode::OK, "health still answers over the tailnet");
+        assert_eq!(through_router(d.path(), "100.64.0.9", "/api/health", None).await.0, StatusCode::OK, "health still answers over the tailnet");
 
         crate::admin_api::RemoteCare { enabled: true }.save(d.path()).unwrap();
-        assert_eq!(through_router(d.path(), "100.72.182.77", "/api/net", tok).await.0, StatusCode::OK, "remote care on");
-        assert_eq!(through_router(d.path(), "100.72.182.77", "/api/net", None).await.0, StatusCode::UNAUTHORIZED, "and the token is still needed");
+        assert_eq!(through_router(d.path(), "100.64.0.9", "/api/net", tok).await.0, StatusCode::OK, "remote care on");
+        assert_eq!(through_router(d.path(), "100.64.0.9", "/api/net", None).await.0, StatusCode::UNAUTHORIZED, "and the token is still needed");
         assert_eq!(through_router(d.path(), "10.0.0.7", "/api/net", tok).await.0, StatusCode::FORBIDDEN, "Wi-Fi stays out");
     }
 }

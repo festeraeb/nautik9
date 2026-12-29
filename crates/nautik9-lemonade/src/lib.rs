@@ -1003,7 +1003,7 @@ mod tests {
 
     #[test]
     fn tailnet_urls_are_recognised() {
-        assert!(is_tailnet_url("http://100.65.31.48:13305/v1"));
+        assert!(is_tailnet_url("http://100.64.0.10:13305/v1"));
         assert!(is_tailnet_url("https://100.127.0.1/v1"));
         assert!(!is_tailnet_url("http://100.1.2.3/v1"));
         assert!(!is_tailnet_url("http://127.0.0.1:8341/v1"));

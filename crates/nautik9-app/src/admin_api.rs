@@ -423,19 +423,19 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!((v["enabled"].as_bool(), v["port"].as_u64()), (Some(false), Some(8340)));
         assert!(v["tailnet_addrs"].is_array() && v["version"].is_string(), "{v}");
-        assert_eq!(call_from(&st, "100.72.182.77", "GET", "/api/admin/remote_care", None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call_from(&st, "100.64.0.9", "GET", "/api/admin/remote_care", None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(call(&st, "POST", "/api/admin/remote_care", Some(json!({"enabled": "yes"}))).await.0, StatusCode::BAD_REQUEST);
 
         let (s, v) = call(&st, "POST", "/api/admin/remote_care", Some(json!({"enabled": true}))).await;
         assert_eq!((s, v["enabled"].as_bool()), (StatusCode::OK, Some(true)));
         assert!(RemoteCare::load(d.path()).enabled, "written to remote_care.json for the app's boot check");
-        let (s, v) = call_from(&st, "100.72.182.77", "GET", "/api/admin/remote_care", None).await;
+        let (s, v) = call_from(&st, "100.64.0.9", "GET", "/api/admin/remote_care", None).await;
         assert_eq!((s, v["enabled"].as_bool()), (StatusCode::OK, Some(true)), "the fleet gets in at once, no restart");
         assert_eq!(call_from(&st, "192.168.4.20", "GET", "/api/admin/remote_care", None).await.0, StatusCode::FORBIDDEN, "Wi-Fi does not");
 
-        let (s, _) = call_from(&st, "100.72.182.77", "POST", "/api/admin/remote_care", Some(json!({"enabled": false}))).await;
+        let (s, _) = call_from(&st, "100.64.0.9", "POST", "/api/admin/remote_care", Some(json!({"enabled": false}))).await;
         assert_eq!(s, StatusCode::OK, "the fleet may switch it off");
-        assert_eq!(call_from(&st, "100.72.182.77", "GET", "/api/admin/version", None).await.0, StatusCode::FORBIDDEN, "and is then out");
+        assert_eq!(call_from(&st, "100.64.0.9", "GET", "/api/admin/version", None).await.0, StatusCode::FORBIDDEN, "and is then out");
         assert!(!RemoteCare::load(d.path()).enabled);
     }
 
@@ -489,13 +489,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut st = state(d.path());
         let h = sha(APK);
-        for bad in ["http://192.168.4.20:8000/app.apk", "http://example.com/app.apk", "http://8.8.8.8/app.apk", "ftp://100.72.182.77/app.apk", "file:///etc/passwd", "not a url"] {
+        for bad in ["http://192.168.4.20:8000/app.apk", "http://example.com/app.apk", "http://8.8.8.8/app.apk", "ftp://100.64.0.9/app.apk", "file:///etc/passwd", "not a url"] {
             let (s, v) = call(&st, "POST", "/api/admin/update", Some(json!({"url": bad, "sha256": h}))).await;
             assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
         }
         let (s, _) = call(&st, "POST", "/api/admin/update", Some(json!({"url": "https://example.com/a.apk", "sha256": "abc"}))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "short hash");
-        for good in ["http://100.72.182.77:8000/a.apk", "http://[fd7a:115c:a1e0::1]/a.apk", "http://127.0.0.1/a.apk", "http://localhost/a.apk", "https://example.com/a.apk"] {
+        for good in ["http://100.64.0.9:8000/a.apk", "http://[fd7a:115c:a1e0::1]/a.apk", "http://127.0.0.1/a.apk", "http://localhost/a.apk", "https://example.com/a.apk"] {
             assert!(update_url_allowed(&reqwest::Url::parse(good).unwrap()).is_ok(), "{good}");
         }
         let url = apk_server().await;
@@ -516,12 +516,12 @@ mod tests {
             ("lo".to_string(), ip("127.0.0.1")),
             ("rmnet_data1".to_string(), ip("100.88.10.20")),
             ("wlan0".to_string(), ip("192.168.4.31")),
-            ("tun0".to_string(), ip("100.72.127.73")),
+            ("tun0".to_string(), ip("100.64.0.8")),
             ("tun0".to_string(), ip("fd7a:115c:a1e0::1234")),
         ];
-        assert_eq!(tailnet_addrs_from(&phone), vec![ip("100.72.127.73"), ip("fd7a:115c:a1e0::1234")]);
-        let no_v6 = vec![("rmnet_data1".to_string(), ip("100.88.10.20")), ("tun0".to_string(), ip("100.72.127.73"))];
-        assert_eq!(tailnet_addrs_from(&no_v6), vec![ip("100.72.127.73")], "by name when there is no fd7a: address");
+        assert_eq!(tailnet_addrs_from(&phone), vec![ip("100.64.0.8"), ip("fd7a:115c:a1e0::1234")]);
+        let no_v6 = vec![("rmnet_data1".to_string(), ip("100.88.10.20")), ("tun0".to_string(), ip("100.64.0.8"))];
+        assert_eq!(tailnet_addrs_from(&no_v6), vec![ip("100.64.0.8")], "by name when there is no fd7a: address");
         let bare = vec![("eth0".to_string(), ip("100.99.1.1"))];
         assert_eq!(tailnet_addrs_from(&bare), vec![ip("100.99.1.1")], "nothing better to go on: listed");
         assert!(tailnet_addrs_from(&[("wlan0".to_string(), ip("192.168.4.31"))]).is_empty());
