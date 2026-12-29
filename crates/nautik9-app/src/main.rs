@@ -14,6 +14,7 @@ use nautik9_lemonade::{LemonadeConfig, LemonadeModule};
 use nautik9_wayfinder::{WayfinderModule, WayfinderVault};
 
 mod agent_api;
+mod apps_api;
 mod agent_ext;
 mod flow_api;
 mod auth;
@@ -296,6 +297,8 @@ struct AppState {
     hardware: std::sync::Arc<nautik9_core::hardware::HardwareProfile>,
     vault_path: PathBuf,
     sms_messages: std::sync::Arc<tokio::sync::RwLock<Vec<SmsMessage>>>,
+    /// Send paths of the running messenger bridges (approving a bridge draft sends through them).
+    senders: std::sync::Arc<nautik9_bridges::SenderRegistry>,
     work_config: std::sync::Arc<tokio::sync::RwLock<WorkModeConfig>>,
     lemonade: std::sync::Arc<LemonadeModule>,
     fleet_url: String,
@@ -357,6 +360,8 @@ fn build_router(state: AppState, token: String) -> axum::Router {
         .route("/api/agent/schedules/{id}", axum::routing::delete(agent_api::delete_schedule))
         .route("/api/agent/schedules/{id}/run", post(agent_api::run_schedule))
         .route("/api/agent/export", get(agent_api::export))
+        .route("/api/agent/knowledge", get(agent_api::knowledge_get).post(agent_api::knowledge_post))
+        .route("/api/agent/knowledge/rules", get(agent_api::knowledge_rules_get).put(agent_api::knowledge_rules_put))
         .route("/api/agent/embeddings", post(agent_api::embeddings))
         .route("/api/agent/journal", post(agent_api::journal))
         .route("/api/agent/web_search", post(agent_api::web_search))
@@ -377,6 +382,7 @@ fn build_router(state: AppState, token: String) -> axum::Router {
         .route("/api/agent/flows/{name}/hook", post(flow_api::flow_hook))
         // Webxdc mini apps and text to speech (own modules)
         .merge(webxdc_api::routes())
+        .merge(apps_api::routes())
         .merge(tts::routes())
         .layer(axum::middleware::from_fn_with_state(
             std::sync::Arc::new(token),
@@ -513,6 +519,7 @@ async fn serve_mobile_web(
         hardware,
         vault_path,
         sms_messages: std::sync::Arc::new(tokio::sync::RwLock::new(initial_sms)),
+        senders: Default::default(),
         work_config: std::sync::Arc::new(tokio::sync::RwLock::new(work_config)),
         scheduler: match &agent {
             Ok(a) => match agent_api::heartbeat_minutes(&opts.config_dir) {
@@ -543,7 +550,7 @@ async fn serve_mobile_web(
         println!("Agent: flows running (schedule and note_changed triggers checked every 30 s; Jade/Flows/<name>.json, only approved flows fire)");
     }
     for n in match &state.agent {
-        Ok(a) => bridges_glue::spawn(&opts.config_dir, a.clone(), state.lemonade.clone(), state.work_config.clone(), state.sms_messages.clone()),
+        Ok(a) => bridges_glue::spawn(&opts.config_dir, a.clone(), state.lemonade.clone(), state.work_config.clone(), state.sms_messages.clone(), state.senders.clone()),
         Err(_) => vec![],
     } {
         println!("Bridges: {n}");
@@ -825,6 +832,8 @@ async fn handle_sms_incoming(
         status: SmsStatus::Pending,
         reply_model: None,
         latency_ms: None,
+        transport: None,
+        channel: None,
     };
 
     if work_cfg.enabled {
@@ -875,6 +884,21 @@ async fn handle_sms_action(
                 msg.draft_reply = Some(ed);
             }
             match action {
+                // A messenger bridge entry: the reply goes back through THAT bridge to the channel it came from,
+                // never into the SMS composer. A bridge with no send path is an error naming it.
+                "approve" if msg.transport.is_some() => {
+                    let (platform, channel) = (msg.transport.clone().unwrap_or_default(), msg.channel.clone().unwrap_or_default());
+                    match msg.draft_reply.clone().filter(|d| !d.trim().is_empty()) {
+                        None => dispatch_result = Some("Error: there is no draft to send".to_string()),
+                        Some(text) => match state.senders.send(&platform, &channel, &text).await {
+                            Ok(_) => {
+                                msg.status = SmsStatus::Approved;
+                                dispatch_result = Some(format!("Sent to {platform}."));
+                            }
+                            Err(e) => dispatch_result = Some(format!("Error: {e}")),
+                        },
+                    }
+                }
                 "approve" => {
                     msg.status = SmsStatus::Approved;
                     match msg.draft_reply.clone().filter(|d| !d.trim().is_empty()) {
@@ -956,6 +980,8 @@ async fn handle_sms_ingest(
             status: SmsStatus::Pending,
             reply_model: None,
             latency_ms: None,
+            transport: None,
+            channel: None,
         };
         if work_cfg.enabled {
             apply_draft(&mut msg, &state.lemonade, &work_cfg, &state.vault_path, state.hardware.recommended_embedding_dim).await;
@@ -1194,6 +1220,7 @@ mod tests {
             model: Some("m".into()),
             api_key: None,
             offline: false,
+            headers: None,
         }];
         cfg.timeout_seconds = 2;
         LemonadeModule::new(cfg)
@@ -1204,12 +1231,17 @@ mod tests {
     }
 
     fn app_with_bridge(dir: &std::path::Path, sms_bridge: SmsBridge) -> axum::Router {
+        app_seeded(dir, sms_bridge, Vec::new(), Default::default())
+    }
+
+    fn app_seeded(dir: &std::path::Path, sms_bridge: SmsBridge, seed: Vec<SmsMessage>, senders: std::sync::Arc<nautik9_bridges::SenderRegistry>) -> axum::Router {
         let hw = HardwareProfile::detect_or_scaffold(Some("s25ultra"));
         let state = AppState {
             registry: std::sync::Arc::new(tokio::sync::Mutex::new(ModuleRegistry::new(hw.clone()))),
             hardware: std::sync::Arc::new(hw),
             vault_path: dir.join("vault.db"),
-            sms_messages: Default::default(),
+            sms_messages: std::sync::Arc::new(tokio::sync::RwLock::new(seed)),
+            senders,
             work_config: Default::default(),
             lemonade: std::sync::Arc::new(dead_lemonade()),
             fleet_url: "http://127.0.0.1:1".into(),
@@ -1234,6 +1266,116 @@ mod tests {
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+    }
+
+    fn app_rt(dir: &std::path::Path) -> axum::Router {
+        app(dir).layer(axum::Extension(webxdc_api::Runtime { config_dir: dir.to_path_buf(), secret: TOKEN.to_string() }))
+    }
+
+    #[tokio::test]
+    async fn export_metadata_carries_ratings_and_keeps_thumbed_down_chats() {
+        let d = tempfile::tempdir().unwrap();
+        let a = app(d.path());
+        let store = nautik9_agent::store::Store::open(&d.path().join("sessions.db"), None).unwrap();
+        let msgs = |q: &str, ans: &str| vec![serde_json::json!({"role":"user","content":q}), serde_json::json!({"role":"assistant","content":ans})];
+        let bad = store.create_session("first try").await.unwrap();
+        store.append(&bad, &msgs("two plus two", "five")).await.unwrap();
+        store.rate(&bad, 1, Some(-1)).await.unwrap();
+        let good = store.create_session("retry").await.unwrap();
+        store.append(&good, &msgs("two plus two", "four")).await.unwrap();
+        store.rate(&good, 1, Some(1)).await.unwrap();
+        async fn text(a: &axum::Router, uri: &str) -> String {
+            let req = Request::builder().uri(uri).header("authorization", format!("Bearer {}", TOKEN)).body(Body::empty()).unwrap();
+            let r = a.clone().oneshot(req).await.unwrap();
+            String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        }
+        let plain = text(&a, "/api/agent/export?format=openai").await;
+        assert!(!plain.contains("metadata"), "off by default: existing exports are unchanged");
+        let t = text(&a, "/api/agent/export?format=openai&meta=1&rated=down").await;
+        let lines: Vec<serde_json::Value> = t.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 1, "{t}");
+        assert_eq!(lines[0]["metadata"]["rating"], -1);
+        assert_eq!(lines[0]["metadata"]["session"], bad.as_str());
+        let t = text(&a, "/api/agent/export?format=openai&meta=1").await;
+        let ratings: Vec<i64> = t.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["metadata"]["rating"].as_i64().unwrap()).collect();
+        assert!(ratings.contains(&1) && ratings.contains(&-1), "a 👎 + Retry + 👍 pair is in one file: {ratings:?}");
+    }
+
+    #[tokio::test]
+    async fn knowledge_api_proves_contradicts_and_leaves_unknown_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let a = app(d.path());
+        let k = "/api/agent/knowledge";
+        let (s, _) = call(&a, "GET", k, None, None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, e) = call(&a, "PUT", &format!("{k}/rules"), Some(TOKEN), Some(serde_json::json!({"rules":"above(X,Y) :- on(X,Y).\nnonsense line"}))).await;
+        assert!(s == StatusCode::BAD_REQUEST && e["error"].as_str().unwrap().contains("line 2"), "{e}");
+        let rules = "above(X, Y) :- on(X, Y).\nabove(X, Z) :- above(X, Y), above(Y, Z).\nfunctional works_at.\n";
+        let (s, _) = call(&a, "PUT", &format!("{k}/rules"), Some(TOKEN), Some(serde_json::json!({"rules": rules}))).await;
+        assert_eq!(s, StatusCode::OK);
+        for f in ["on(a, b)", "on(b, c)", "works_at(alice, acme)"] {
+            let (s, v) = call(&a, "POST", k, Some(TOKEN), Some(serde_json::json!({"action":"add","fact":f}))).await;
+            assert!(s == StatusCode::OK && v["result"] == "confirmed", "{v}");
+        }
+        let verify = |c: &str| serde_json::json!({"action":"verify","claim":c});
+        let (_, v) = call(&a, "POST", k, Some(TOKEN), Some(verify("above(a, c)"))).await;
+        assert_eq!(v["verdict"], "proven", "{v}");
+        let (_, v) = call(&a, "POST", k, Some(TOKEN), Some(verify("works_at(alice, initech)"))).await;
+        assert_eq!(v["verdict"], "contradicted", "{v}");
+        let (_, v) = call(&a, "POST", k, Some(TOKEN), Some(verify("above(c, a)"))).await;
+        assert_eq!(v["verdict"], "unknown", "{v}");
+        let (_, g) = call(&a, "GET", k, Some(TOKEN), None).await;
+        assert_eq!((g["facts"].as_array().unwrap().len(), g["rules"].as_u64()), (3, Some(2)));
+    }
+
+    #[tokio::test]
+    async fn ui_theme_is_kept_in_the_server_config() {
+        let d = tempfile::tempdir().unwrap();
+        let a = app_rt(d.path());
+        let (s, _) = call(&a, "GET", "/api/ui", None, None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (_, v) = call(&a, "GET", "/api/ui", Some(TOKEN), None).await;
+        assert_eq!(v["theme"], "dark", "default is the original dark look");
+        let (s, _) = call(&a, "POST", "/api/ui", Some(TOKEN), Some(serde_json::json!({"theme":"neon"}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = call(&a, "POST", "/api/ui", Some(TOKEN), Some(serde_json::json!({"theme":"dead","plain":true}))).await;
+        assert_eq!(s, StatusCode::OK);
+        let a2 = app_rt(d.path());
+        let (_, v) = call(&a2, "GET", "/api/ui", Some(TOKEN), None).await;
+        assert_eq!((v["theme"].as_str(), v["plain"].as_bool()), (Some("dead"), Some(true)), "survives a restart");
+        assert!(d.path().join("ui.json").exists());
+    }
+
+    #[tokio::test]
+    async fn wayfinder_host_answers_only_what_it_implements() {
+        let d = tempfile::tempdir().unwrap();
+        let a = app_rt(d.path());
+        let (s, l) = call(&a, "GET", "/api/apps", Some(TOKEN), None).await;
+        assert!(s == StatusCode::OK && l[0]["id"] == "wayfinder" && l[0]["not_available"].as_str().unwrap().contains("local files"), "{l}");
+        let inv = |cmd: &str| serde_json::json!({"cmd": cmd, "args": {}});
+        let (s, v) = call(&a, "POST", "/api/apps/wayfinder/invoke", None, Some(inv("get_system_info"))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
+        let (s, v) = call(&a, "POST", "/api/apps/wayfinder/invoke", Some(TOKEN), Some(inv("scan_directory"))).await;
+        assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+        assert!(v["error"].as_str().unwrap().contains("not available in NautiK9"), "{v}");
+        let (s, v) = call(&a, "POST", "/api/apps/wayfinder/invoke", Some(TOKEN), Some(inv("get_system_info"))).await;
+        assert!(s == StatusCode::OK && v["result"]["host"] == "nautik9", "{v}");
+        // no endpoint answers in this test: the chat is an error, never a canned reply
+        let (s, v) = call(&a, "POST", "/api/apps/wayfinder/invoke", Some(TOKEN), Some(serde_json::json!({"cmd":"chat_llama","args":{"prompt":"hi"}}))).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+        assert!(v["attempts"].as_array().is_some_and(|a| !a.is_empty()) && v["error"].as_str().unwrap().contains("no model endpoint answered"), "attempts are kept for the page: {v}");
+        let (s, v) = call(&a, "POST", "/api/apps/wayfinder/invoke", Some(TOKEN), Some(serde_json::json!({"cmd":"check_lemonade_setup","args":{"base":"http://127.0.0.1:1/api"}}))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(v["result"]["all_ok"] == false && v["result"]["problems"][0].as_str().unwrap().contains("not reachable"), "{v}");
+    }
+
+    #[test]
+    fn the_web_pages_are_served_without_a_token_and_bundled() {
+        for n in ["themes.css", "themes.js", "apps/wayfinder/index.html", "apps/wayfinder/n9-shim.js"] {
+            assert!(static_assets::lookup(n).is_some(), "{n} missing from the binary");
+        }
+        let idx = std::str::from_utf8(static_assets::lookup("apps/wayfinder/index.html").unwrap().1).unwrap();
+        assert!(idx.contains("n9-shim.js") && idx.contains("./assets/"), "relative paths + shim");
     }
 
     #[tokio::test]
@@ -1525,6 +1667,65 @@ mod tests {
         // "opened" does nothing for a message that was not approved.
         let (_, v) = call(&a, "POST", "/api/sms/action", Some(TOKEN), Some(serde_json::json!({"id":"sms-42","action":"opened"}))).await;
         assert_eq!(v["message"]["status"], "NoModel");
+    }
+
+    /// A send path that records what it was asked to send; no network.
+    #[derive(Default)]
+    struct FakeSender(std::sync::Mutex<Vec<(String, String)>>);
+
+    #[async_trait::async_trait]
+    impl nautik9_bridges::Sender for FakeSender {
+        async fn send(&self, channel: &str, text: &str) -> Result<(), String> {
+            self.0.lock().unwrap().push((channel.to_string(), text.to_string()));
+            Ok(())
+        }
+        fn max_len(&self) -> usize {
+            2000
+        }
+    }
+
+    fn seeded_msgs() -> Vec<SmsMessage> {
+        let m = |id: &str, sender: &str, transport: Option<&str>, channel: Option<&str>| SmsMessage { id: id.into(), sender: sender.into(), body: "hi".into(), timestamp: "10:00 AM".into(), draft_reply: Some("hello back".into()), draft_error: None, status: SmsStatus::Drafted, reply_model: None, latency_ms: None, transport: transport.map(Into::into), channel: channel.map(Into::into) };
+        vec![
+            m("discord-ab12cd34", "discord:123456 (sam)", Some("discord"), Some("987654")),
+            m("sms-ab12cd34", "+15550002222", None, None),
+            m("signal-00ff00ff", "signal:9 (kim)", Some("signal"), Some("chan")),
+            m("vector-11223344", "vector:abc (lee)", Some("vector"), Some("abc")),
+        ]
+    }
+
+    #[tokio::test]
+    async fn approving_a_discord_draft_sends_it_through_discord_to_its_channel() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeSender::default());
+        let reg: std::sync::Arc<nautik9_bridges::SenderRegistry> = Default::default();
+        reg.register("discord", fake.clone());
+        let a = app_seeded(d.path(), SmsBridge::App, seeded_msgs(), reg);
+        let (_, v) = call(&a, "POST", "/api/sms/action", Some(TOKEN), Some(serde_json::json!({"id":"discord-ab12cd34","action":"approve","edited_draft":"edited reply"}))).await;
+        assert!(v["composer"].is_null(), "never the SMS composer: {v}");
+        assert_eq!(v["message"]["status"], "Approved", "{v}");
+        assert_eq!(*fake.0.lock().unwrap(), vec![("987654".to_string(), "edited reply".to_string())]);
+        // a real text still gets its composer, and sends nothing through the bridge
+        let (_, v) = call(&a, "POST", "/api/sms/action", Some(TOKEN), Some(serde_json::json!({"id":"sms-ab12cd34","action":"approve"}))).await;
+        assert_eq!(v["composer"]["to"], "+15550002222");
+        assert_eq!(fake.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_unstarted_transport_is_refused_by_name_and_never_falls_back_to_sms() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = std::sync::Arc::new(FakeSender::default());
+        let reg: std::sync::Arc<nautik9_bridges::SenderRegistry> = Default::default();
+        reg.register("discord", fake.clone());
+        let a = app_seeded(d.path(), SmsBridge::App, seeded_msgs(), reg);
+        for (id, name) in [("signal-00ff00ff", "signal"), ("vector-11223344", "vector")] {
+            let (_, v) = call(&a, "POST", "/api/sms/action", Some(TOKEN), Some(serde_json::json!({"id":id,"action":"approve"}))).await;
+            assert!(v["composer"].is_null(), "{v}");
+            assert_eq!(v["message"]["status"], "Drafted", "{v}");
+            let r = v["dispatch_result"].as_str().unwrap();
+            assert!(r.starts_with("Error:") && r.contains(name), "{r}");
+        }
+        assert!(fake.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
